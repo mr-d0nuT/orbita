@@ -23,7 +23,7 @@ export function clipboardText(best, { cc, max = 10 }) {
   return lines.join('\n');
 }
 
-export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl }) {
+export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl, best }) {
   const country = cc ? countryName(cc) : '';
   if (action === 'vpn') {
     const iosPwa = os === 'ios' && standalone;
@@ -35,9 +35,8 @@ export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl }) {
         'Pulsa Conectar',
       ],
       primary: { kind: 'clipboard+open', href: 'hiddify://' },
-      fallback: iosPwa
-        ? { kind: 'open-in-safari', text: 'Abre Órbita en Safari para que se pueda abrir Hiddify' }
-        : { kind: 'show-text' },
+      // kind = qué pintar; openInSafari = añadir además el aviso de abrir en Safari
+      fallback: { kind: 'show-text', text: clipboardText(best, { cc }), openInSafari: iosPwa },
     };
   }
   if (action === 'vpn-sub') {

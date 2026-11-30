@@ -73,10 +73,21 @@ test('handoffPlan vpn', () => {
   const p = handoffPlan({ os: 'ios', standalone: true, action: 'vpn', cc: 'DE' });
   assert.equal(p.primary.kind, 'clipboard+open');
   assert.equal(p.primary.href, 'hiddify://');
-  assert.equal(p.fallback.kind, 'open-in-safari');
   assert.ok(p.steps.length > 0 && p.steps.every((s) => typeof s === 'string'));
-  assert.equal(handoffPlan({ os: 'ios', standalone: false, action: 'vpn', cc: 'DE' }).fallback.kind, 'show-text');
-  assert.equal(handoffPlan({ os: 'android', standalone: true, action: 'vpn', cc: 'DE' }).fallback.kind, 'show-text');
+});
+
+test('handoffPlan fallback', () => {
+  const best = [view(0, 100), view(1, 120)];
+  const text = clipboardText(best, { cc: 'DE' });
+  const ios = handoffPlan({ os: 'ios', standalone: true, action: 'vpn', cc: 'DE', best }).fallback;
+  assert.equal(ios.kind, 'show-text');
+  assert.equal(ios.text, text);
+  assert.equal(ios.openInSafari, true);
+  const and = handoffPlan({ os: 'android', standalone: true, action: 'vpn', cc: 'DE', best }).fallback;
+  assert.equal(and.kind, 'show-text');
+  assert.equal(and.text, text);
+  assert.equal(and.openInSafari, false);
+  assert.equal(handoffPlan({ os: 'ios', standalone: false, action: 'vpn', cc: 'DE', best }).fallback.openInSafari, false);
 });
 
 test('handoffPlan vpn-sub', () => {
