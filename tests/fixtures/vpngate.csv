@@ -1,0 +1,5 @@
+*vpn_servers
+#HostName,IP,Score,Ping,Speed,CountryLong,CountryShort,NumVpnSessions,Uptime,TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64
+vpn100000001,203.0.113.5,1000000,12,87806114,Japan,JP,40,7760404137,1156,2697768,2weeks,"Op, one",,Y2xpZW50DQpkZXYgdHVuDQpwcm90byB0Y3ANCnJlbW90ZSAyMDMuMC4xMTMuNSA0NDMNCmNpcGhlciBBRVMtMTI4LUNCQw0K
+vpn100000002,203.0.113.6,900000,30,25000000,United States,US,10,3600000,50,1000,Ineffective,Op two,,Y2xpZW50DQpkZXYgdHVuDQpwcm90byB1ZHANCnJlbW90ZSAyMDMuMC4xMTMuNiAxMTk1DQpjaXBoZXIgQUVTLTEyOC1DQkMNCg==
+*
