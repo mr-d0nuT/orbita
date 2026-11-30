@@ -24,6 +24,8 @@ const DEFAULT_CANDIDATES = ['DE', 'NL', 'FR'];
 const PROBE_FULL = { eff: 200, perCountry: 8, total: 600 };
 const PROBE_QUICK = 30;
 const KEEP = 10;
+const PICK_MARGIN = 0.15;
+const PROBE_WINDOW = 100;
 
 const keyOf = (s) => `${s.proto}|${s.host.toLowerCase()}|${s.port}|${s.cred}`;
 const lastT = (v) => v.local.probes.reduce((m, p) => Math.max(m, Number(p.t) || 0), 0);
@@ -36,6 +38,17 @@ function mergeResult(prev, r) {
   if (!r.ok) return prev;
   const idx = [prev.mirrorIndex, r.mirrorIndex].filter((i) => i >= 0);
   return { ...flat, mirrorIndex: idx.length ? Math.min(...idx) : -1, fromCache: prev.fromCache && r.fromCache };
+}
+
+// «Automático» estable: se conserva el país actual salvo que deje de ser válido
+// (sin servidores vivos, es el país del usuario...) o que otro lo supere por un margen claro.
+export function keepOrPick(countries, prev, opts) {
+  const raw = pickAuto(countries, opts);
+  const cur = prev ? countries.find((c) => c.cc === prev) : null;
+  const valid = cur && cur.responding > 0 && cur.cc !== opts.userCC && (!opts.videoOnly || cur.video.netflix || cur.video.youtube);
+  if (!valid || !raw || raw === prev) return raw;
+  const top = countries.find((c) => c.cc === raw);
+  return top.score - cur.score >= Math.max(PICK_MARGIN * Math.abs(cur.score), 5) ? raw : prev;
 }
 
 export function createEngine({
@@ -70,7 +83,10 @@ export function createEngine({
   let wantsFull = false;
   let lastProbeAt = null;
   let lastPostAt = -Infinity;
-  const probeStats = { tried: 0, failed: 0 };
+  const probeWindow = [];               // últimos PROBE_WINDOW sondeos: true = timeout
+  let stickyPick = null;
+  let lastError = null;
+  const inflight = new Map();
   let timer = null;
 
   let chain = Promise.resolve();
@@ -98,6 +114,7 @@ export function createEngine({
       const fp = fpByKey.get(keys[i]);
       set.add(fp);
       const old = servers.get(fp);
+      if (it.label) loaded.add(it.label);
       if (old) { if (!old.label && it.label) old.label = it.label; return; }
       const v = {
         ...it.server, fp, label: it.label, source: sourceId, cc: null, ccConfirmed: false, cdn: false,
@@ -105,7 +122,6 @@ export function createEngine({
       };
       servers.set(fp, v);
       fresh_.push(v);
-      if (it.label) loaded.add(it.label);
     });
     if (fresh_.length) {
       try {
@@ -153,10 +169,16 @@ export function createEngine({
   const net = (wanted) => loadSources(cfg, { fetchFn, memory, now, wanted });
 
   // ---------- derivados ----------
-  const censorOn = () => censorOverride ?? detectCensorship({
-    sources: [...results.values()].filter((r) => !r.missing).map((r) => ({ ok: r.ok && !r.fromCache, viaMirrorIndex: r.mirrorIndex })),
-    probes: probeStats,
-  });
+  // Sin ninguna fuente alcanzada por red = sin conexión, no censura.
+  const censorOn = () => {
+    if (censorOverride !== null) return censorOverride;
+    const live = [...results.values()].filter((r) => !r.missing);
+    const online = live.some((r) => r.ok && !r.fromCache);
+    return detectCensorship({
+      sources: online ? live.map((r) => ({ ok: r.ok && !r.fromCache, viaMirrorIndex: r.mirrorIndex })) : [],
+      probes: { tried: probeWindow.length, failed: probeWindow.filter(Boolean).length },
+    });
+  };
 
   function derive() {
     const ctx = { now: now(), censor: censorOn() };
@@ -171,7 +193,8 @@ export function createEngine({
     const ccs = new Set([...groups.keys(), ...Object.keys(vg), ...Object.keys(tor)]);
     const countries = [...ccs].map((cc) => summarizeCountry(cc, groups.get(cc) ?? [], { vpngate: vg[cc], tor: tor[cc]?.exits }, ctx))
       .sort((a, b) => b.score - a.score || a.cc.localeCompare(b.cc));
-    const autoPick = pickAuto(countries, { userCC, videoOnly, userLoc });
+    const autoPick = keepOrPick(countries, stickyPick, { userCC, videoOnly, userLoc });
+    stickyPick = autoPick;
     const eff = selected === 'AUTO' ? autoPick : selected;
     return { ctx, groups, countries, autoPick, eff };
   }
@@ -186,6 +209,8 @@ export function createEngine({
     for (const src of cfg?.sources ?? []) {
       if (src.kind === 'v2ray-by-country' && eff && urlsBySource.get(src.id)?.[eff]) { subUrl = urlsBySource.get(src.id)[eff]; break; }
     }
+    const ages = [...results.values()].map((r) => r.cachedAt).filter(Number.isFinite);
+    const dataAge = ages.length ? Math.min(...ages) : null;
     let probed = 0; let responding = 0;
     for (const v of servers.values()) {
       if (!v.local.probes.length) continue;
@@ -194,12 +219,12 @@ export function createEngine({
       if (Number.isFinite(newest.ms)) responding++;
     }
     return {
-      phase, updatedAt: ctx.now, countries, selected, autoPick, best, vpngate, subUrl,
+      phase, updatedAt: dataAge ?? ctx.now, countries, selected, autoPick, best, vpngate, subUrl,
       tor: Object.fromEntries(Object.entries(tor).map(([cc, t]) => [cc, { ...t }])),
       censor: ctx.censor,
       brain: {
         sources: [...results.values()].map(({ missing, ...r }) => ({ ...r })),
-        known: servers.size, probed, responding, lastProbeAt,
+        known: servers.size, probed, responding, lastProbeAt, dataAge, lastError,
         robotAt: robotMeta?.generatedAt ?? null,
         robotUsable: robotMeta ? opinionUsable(robotMeta, ctx.now) : false,
       },
@@ -231,12 +256,16 @@ export function createEngine({
 
   async function fetchSmall() {
     await absorb(await net({ countries: [], mixed: false, kinds: ['opinion', 'onionoo'] }));
+    if (interrupt) return;
     await absorb(await net({ countries: candidates(), mixed: false, kinds: ['v2ray-by-country'] }));
   }
 
-  async function ensureCountry(cc) {
-    if (!cc || loaded.has(cc)) return;
-    await absorb(await net({ countries: [cc], mixed: false, kinds: ['v2ray-by-country'] }));
+  function ensureCountry(cc) {
+    if (!cc || loaded.has(cc) || !cfg) return Promise.resolve();
+    if (!inflight.has(cc)) {
+      inflight.set(cc, net({ countries: [cc], mixed: false, kinds: ['v2ray-by-country'] }).then(absorb).finally(() => inflight.delete(cc)));
+    }
+    return inflight.get(cc);
   }
 
   async function backgroundLoad() {
@@ -273,8 +302,8 @@ export function createEngine({
     const writes = [];
     await probeMany(queue, { concurrency: 8, fetchFn, now, timeoutMs: probeTimeoutMs, stop: () => interrupt }, (s, r) => {
       if (r.status === 'skip') return;
-      probeStats.tried++;
-      if (r.status === 'timeout') probeStats.failed++;
+      probeWindow.push(r.status === 'timeout');
+      if (probeWindow.length > PROBE_WINDOW) probeWindow.shift();
       const rec = { t: now(), ms: r.status === 'ok' ? r.ms : null };
       s.local.probes.push(rec);
       if (s.local.probes.length > KEEP) s.local.probes.splice(0, s.local.probes.length - KEEP);
@@ -286,7 +315,7 @@ export function createEngine({
   }
 
   function settle() {
-    phase = servers.size === 0 ? 'error' : fresh ? 'idle' : 'cache';
+    phase = lastError || servers.size === 0 ? 'error' : fresh ? 'idle' : 'cache';
     emit();
   }
 
@@ -295,12 +324,19 @@ export function createEngine({
     await probeCycle();
     if (!interrupt) { await backgroundLoad(); await probeCycle(); }
     wantsFull = interrupt;
-    settle();
+  }
+
+  // Todo trabajo termina siempre con estado coherente y el temporizador rearmado, falle o no.
+  async function job(fn) {
+    lastError = null;
+    try { await fn(); } catch (e) { lastError = String(e?.message ?? e).slice(0, 120) || 'error'; }
+    try { settle(); } catch { /* post roto: nada que hacer */ }
     arm(wantsFull ? 5000 : undefined);
   }
 
   async function fullCycle() {
     interrupt = false;
+    wantsFull = false;
     if (!cfg) return;
     phase = 'fetching';
     emit();
@@ -312,46 +348,45 @@ export function createEngine({
     interrupt = false;
     await ensureCountry(derive().eff);
     await probeCycle({ quick: true });
-    settle();
-    if (wantsFull) arm(5000);
   }
 
   function arm(ms = hidden ? EVERY_HIDDEN : EVERY_VISIBLE) {
     if (!timers) return;
     if (timer !== null) timers.clear(timer);
-    timer = timers.set(() => { timer = null; enqueue(fullCycle); }, ms);
+    timer = timers.set(() => { timer = null; enqueue(() => job(fullCycle)); }, ms);
   }
 
   async function init() {
     if (inited) return;
     inited = true;
+    cfg = cfg ?? await getCfg();
     try {
-      cfg = cfg ?? await getCfg();
       if (!selectedTouched) {
         const s = await memory.getPref('selected');
         if (s === 'AUTO' || /^[A-Z]{2}$/.test(s ?? '')) selected = s;
       }
       const c = await memory.getPref('censor');
       if (c === true || c === false) censorOverride = c;
-    } catch {
-      if (!cfg) { phase = 'error'; emit(); return; }
-    }
+    } catch { /* sin preferencias guardadas */ }
     phase = 'cache';
     await absorb(await loadSources(cfg, { fetchFn, memory, now, wanted: { countries: '*', mixed: true, cacheOnly: true } }));
     if (servers.size) emit();
     phase = 'fetching';
     emit();
     await fetchSmall();
-    if (servers.size === 0) { settle(); arm(); return; }
+    if (servers.size === 0) return;
     emit();
     await work();
   }
 
+  // El país nuevo se descarga ya, sin esperar a que termine el trabajo en curso.
+  const early = () => ensureCountry(derive().eff).then(() => emit(), () => {});
+
   // ---------- mensajes ----------
   function handle(msg) {
     switch (msg?.type) {
-      case 'init': return enqueue(init);
-      case 'probe': return inited ? enqueue(fullCycle) : Promise.resolve();
+      case 'init': return enqueue(() => job(init));
+      case 'probe': return inited ? enqueue(() => job(fullCycle)) : Promise.resolve();
       case 'select': {
         const cc = msg.cc === 'AUTO' ? 'AUTO' : normalizeCC(String(msg.cc ?? ''));
         if (!cc) return Promise.resolve();
@@ -361,7 +396,7 @@ export function createEngine({
         if (!inited) return Promise.resolve();
         interrupt = true;
         emit();
-        return enqueue(quickJob);
+        return Promise.all([early(), enqueue(() => job(quickJob))]);
       }
       case 'exit': {
         const prev = derive().eff;
@@ -370,14 +405,14 @@ export function createEngine({
         userLoc = Array.isArray(l) && l.length === 2 && l.every(Number.isFinite) ? [l[0], l[1]] : null;
         if (!inited) return Promise.resolve();
         emit();
-        if (derive().eff !== prev) { interrupt = true; return enqueue(quickJob); }
+        if (derive().eff !== prev) { interrupt = true; return Promise.all([early(), enqueue(() => job(quickJob))]); }
         return Promise.resolve();
       }
       case 'visibility':
         hidden = Boolean(msg.hidden);
         if (!inited) return Promise.resolve();
         arm();
-        return hidden || now() - (lastProbeAt ?? 0) < 30e3 ? Promise.resolve() : enqueue(quickJob);
+        return hidden || now() - (lastProbeAt ?? 0) < 30e3 ? Promise.resolve() : enqueue(() => job(quickJob));
       case 'verified': {
         const fps = (Array.isArray(msg.fps) ? msg.fps : []).filter((fp) => servers.has(fp));
         const cc = normalizeCC(String(msg.cc ?? ''));

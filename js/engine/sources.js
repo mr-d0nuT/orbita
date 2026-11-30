@@ -44,25 +44,33 @@ async function pool(items, size, fn) {
   }));
 }
 
-// Red primero, caché local de respaldo. -> { text, url, mirrorIndex, fromCache, statuses } | null
+const oldest = (list) => { const v = list.filter(Number.isFinite); return v.length ? Math.min(...v) : null; };
+
+// Red primero, caché local de respaldo. -> { text, url, mirrorIndex, fromCache, cachedAt, statuses } | texto null.
+// cachedAt = momento en que se guardó la copia usada (null si es fresca).
+// Con ctx.conditional se envía If-None-Match: ojo, en un navegador eso fuerza una petición previa (preflight)
+// que raw.githubusercontent.com rechaza (403), por eso el motor no lo activa: la caché HTTP del navegador
+// ya revalida con ETag por su cuenta.
 async function getText(ctx, key, urls) {
+  let cached = null;
+  try { cached = await ctx.memory.getList(key); } catch { /* sin caché */ }
+  if (cached && typeof cached.text !== 'string') cached = null;
   const statuses = [];
   if (!ctx.cacheOnly) {
-    const r = await fetchWithMirrors(urls, { fetchFn: ctx.fetchFn, timeoutMs: ctx.timeoutMs });
-    if (r.ok) {
-      try { await ctx.memory.putList(key, { text: r.text, etag: r.etag, t: ctx.now() }); } catch { /* sin caché */ }
-      return { text: r.text, url: r.url, mirrorIndex: r.mirrorIndex, fromCache: false, statuses: r.statuses };
+    const r = await fetchWithMirrors(urls, { fetchFn: ctx.fetchFn, timeoutMs: ctx.timeoutMs, etag: ctx.conditional ? cached?.etag : undefined });
+    const text = r.ok ? (r.status === 304 && cached ? cached.text : r.text) : null;
+    if (text !== null) {
+      try { await ctx.memory.putList(key, { text, etag: r.etag ?? cached?.etag ?? null, t: ctx.now() }); } catch { /* sin caché */ }
+      return { text, url: r.url, mirrorIndex: r.mirrorIndex, fromCache: false, cachedAt: null, statuses: r.statuses };
     }
     statuses.push(...r.statuses);
   }
-  let cached = null;
-  try { cached = await ctx.memory.getList(key); } catch { /* sin caché */ }
-  if (cached && typeof cached.text === 'string') return { text: cached.text, url: null, mirrorIndex: -1, fromCache: true, statuses };
-  return { text: null, url: null, mirrorIndex: -1, fromCache: false, statuses };
+  if (cached) return { text: cached.text, url: null, mirrorIndex: -1, fromCache: true, cachedAt: Number.isFinite(cached.t) ? cached.t : null, statuses };
+  return { text: null, url: null, mirrorIndex: -1, fromCache: false, cachedAt: null, statuses };
 }
 
 const json = (text) => { try { return JSON.parse(text); } catch { return null; } };
-const result = (src, o) => ({ id: src.id, ok: false, mirrorIndex: -1, count: 0, fromCache: false, ...o });
+const result = (src, o) => ({ id: src.id, ok: false, mirrorIndex: -1, count: 0, fromCache: false, cachedAt: null, ...o });
 const minIdx = (list) => { const v = list.filter((i) => i >= 0); return v.length ? Math.min(...v) : -1; };
 
 async function loadByCountry(src, ctx) {
@@ -85,10 +93,11 @@ async function loadByCountry(src, ctx) {
   const items = [];
   const served = [];
   let cachedFiles = 0;
+  const cachedTs = idx.fromCache ? [idx.cachedAt] : [];
   await pool(wanted, 6, async (f) => {
     const got = await getText(ctx, `${src.id}:c:${f.name}`, src.mirrors.map((m) => `${m}/${src.pattern.replace('{name}', f.name)}`));
     if (got.text === null) return;
-    if (got.fromCache) cachedFiles++; else served.push(got.mirrorIndex);
+    if (got.fromCache) { cachedFiles++; cachedTs.push(got.cachedAt); } else served.push(got.mirrorIndex);
     try { for (const server of parseList(got.text)) items.push({ server, label: f.cc }); } catch { /* lista rota */ }
   });
   const idxMirror = idx.fromCache ? -1 : (src.index ? idx.mirrorIndex : 0);
@@ -98,7 +107,7 @@ async function loadByCountry(src, ctx) {
   for (const f of named) if (!(f.cc in urls)) urls[f.cc] = `${baseNow}/${src.pattern.replace('{name}', f.name)}`;
   const ok = wanted.length === 0 || items.length > 0;
   return result(src, {
-    ok, mirrorIndex, count: items.length,
+    ok, mirrorIndex, count: items.length, cachedAt: oldest(cachedTs),
     fromCache: !served.length && (idx.fromCache || wanted.length > 0 || cachedFiles > 0),
     ...(ok ? {} : { error: 'sin listas' }),
     data: { items, urls },
@@ -109,15 +118,16 @@ async function loadMixed(src, ctx) {
   const items = [];
   const served = [];
   let cached = 0;
+  const cachedTs = [];
   await pool(src.files ?? [], 2, async (file) => {
     const got = await getText(ctx, `${src.id}:f:${file}`, src.mirrors.map((m) => `${m}/${file}`));
     if (got.text === null) return;
-    if (got.fromCache) cached++; else served.push(got.mirrorIndex);
+    if (got.fromCache) { cached++; cachedTs.push(got.cachedAt); } else served.push(got.mirrorIndex);
     try { for (const server of parseList(got.text)) items.push({ server, label: null }); } catch { /* lista rota */ }
   });
   const ok = items.length > 0;
   return result(src, {
-    ok, mirrorIndex: minIdx(served), count: items.length, fromCache: ok && !served.length && cached > 0,
+    ok, mirrorIndex: minIdx(served), count: items.length, fromCache: ok && !served.length && cached > 0, cachedAt: oldest(cachedTs),
     ...(ok ? {} : { error: 'sin listas' }), data: { items },
   });
 }
@@ -168,6 +178,7 @@ async function loadOpinion(src, ctx) {
   const opBase = op.mirrorIndex >= 0 ? src.mirrors[op.mirrorIndex] : src.mirrors[0];
   return result(src, {
     ok: true, mirrorIndex: op.mirrorIndex, count: Object.keys(opinion.servers).length, fromCache: op.fromCache,
+    cachedAt: oldest([op, vg, st].filter((x) => x.fromCache).map((x) => x.cachedAt)),
     data: { opinion, vpngate, status: st.text ? json(st.text) : null, base: vgBase ?? opBase },
   });
 }
@@ -185,15 +196,15 @@ async function loadOnionoo(src, ctx) {
     const t = (tor[cc] ??= { exits: 0, exitProb: 0 });
     t.exits++; t.exitProb += p; count++;
   }
-  return result(src, { ok: true, mirrorIndex: got.mirrorIndex, count, fromCache: got.fromCache, data: { tor } });
+  return result(src, { ok: true, mirrorIndex: got.mirrorIndex, count, fromCache: got.fromCache, cachedAt: got.cachedAt, data: { tor } });
 }
 
 const LOADERS = { 'v2ray-by-country': loadByCountry, 'v2ray-mixed': loadMixed, opinion: loadOpinion, onionoo: loadOnionoo };
 
 // wanted = { countries: ISO2[] | '*', except?: ISO2[], mixed: boolean, kinds?: string[], cacheOnly?: boolean }
 // -> SourceResult[] = { id, ok, mirrorIndex, count, fromCache, error?, missing?, data? }
-export async function loadSources(cfg, { fetchFn, memory, wanted, now = Date.now, timeoutMs = 15000 }) {
-  const ctx = { fetchFn, memory, now, timeoutMs, wanted, cacheOnly: Boolean(wanted.cacheOnly) };
+export async function loadSources(cfg, { fetchFn, memory, wanted, now = Date.now, timeoutMs = 15000, conditional = false }) {
+  const ctx = { fetchFn, memory, now, timeoutMs, wanted, conditional, cacheOnly: Boolean(wanted.cacheOnly) };
   const todo = (cfg.sources ?? []).filter((s) => LOADERS[s.kind]
     && (!wanted.kinds || wanted.kinds.includes(s.kind)) && (s.kind !== 'v2ray-mixed' || wanted.mixed));
   return Promise.all(todo.map(async (src) => {

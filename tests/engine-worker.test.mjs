@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createEngine } from '../js/engine/worker.js';
+import { createEngine, keepOrPick } from '../js/engine/worker.js';
 import { createMemoryStore } from '../js/engine/memory.js';
 import { parseLink, fingerprint } from '../js/shared/links.js';
 
@@ -47,12 +47,13 @@ async function makeWeb({ withOpinion = true } = {}) {
   return web;
 }
 
-function setup(web, { memory = createMemoryStore(), offline = false } = {}) {
+function setup(web, { memory = createMemoryStore(), offline = false, gate = null } = {}) {
   const posts = [];
   const requests = [];
   let t = T0;
   const fetchFn = async (url, init) => {
     requests.push(url);
+    if (gate && url === 'https://o0/opinion.json') await gate.promise;
     if (offline) throw new TypeError('offline');
     if (/^https:\/\/[a-z0-9.]+:\d+\/$/.test(url) && !(url in web)) {
       // Japan never answers: its probes time out (an error alone still counts as a measurement)
@@ -81,6 +82,15 @@ test('worker reports cache-only state without network; error without cache', asy
   const de = off.last().countries.find((c) => c.cc === 'DE');
   assert.equal(de.total, 6);
   assert.ok(off.last().brain.sources.every((s) => !s.ok || s.fromCache));
+  // the age of what is painted is surfaced: oldest saved copy in use
+  const savedAt = (await memory.getList('radikal:index')).t;
+  const st = off.last();
+  assert.ok(Number.isFinite(st.brain.dataAge) && st.brain.dataAge <= savedAt);
+  assert.equal(st.updatedAt, st.brain.dataAge);
+  assert.ok(st.brain.sources.filter((x) => x.ok).every((x) => Number.isFinite(x.cachedAt)));
+  assert.equal(first.last().brain.dataAge, null, 'fresh data has no age');
+  // offline is not censorship
+  assert.equal(st.censor, false);
 
   const empty = setup({}, { offline: true });
   await empty.engine.handle({ type: 'init' });
@@ -184,4 +194,56 @@ test('re-probe cadence: 5 min visible, 15 min hidden, quick probe when coming ba
   await engine.handle({ type: 'visibility', hidden: false });
   assert.equal(armed.at(-1).ms, 5 * 60e3);
   assert.ok(engine.getState().brain.lastProbeAt > before, 'quick probe ran on return');
+});
+
+test('an exception in a job surfaces as error, keeps data and the next cycle still runs', async () => {
+  const web = await makeWeb();
+  const armed = [];
+  const timers = { set: (fn, ms) => { armed.push(ms); return armed.length; }, clear: () => {} };
+  const posts = [];
+  let boom = true;
+  const fetchFn = async (url) => (url in web ? res(web[url]) : /^https:\/\/[a-z0-9.]+:\d+\/$/.test(url) ? { type: 'opaque' } : res('', 404));
+  let t = T0;
+  const engine = createEngine({
+    cfg, fetchFn, memory: createMemoryStore(), now: () => (t += 11), timers,
+    post: (m) => { if (boom && m.state.phase === 'probing') { boom = false; throw new Error('boom'); } posts.push(m); },
+  });
+  await engine.handle({ type: 'init' });
+  const s = posts.at(-1).state;
+  assert.equal(s.phase, 'error');
+  assert.equal(s.brain.lastError, 'boom');
+  assert.ok(s.countries.length >= 4, 'data stays visible');
+  assert.equal(armed.length > 0, true, 'timer re-armed');
+  await engine.handle({ type: 'probe' });
+  const ok = posts.at(-1).state;
+  assert.equal(ok.phase, 'idle');
+  assert.equal(ok.brain.lastError, null);
+});
+
+test('AUTO pick is sticky: small changes do not flip it, losing all live servers does', () => {
+  const c = (cc, score, responding = 5) => ({ cc, score, responding, video: { netflix: false, youtube: false } });
+  const o = { userCC: null, videoOnly: false, userLoc: null };
+  assert.equal(keepOrPick([c('DE', 100), c('FR', 105)], 'DE', o), 'DE');
+  assert.equal(keepOrPick([c('DE', 100), c('FR', 110)], 'DE', o), 'DE');
+  assert.equal(keepOrPick([c('DE', 100), c('FR', 140)], 'DE', o), 'FR', 'a clear margin wins');
+  assert.equal(keepOrPick([c('DE', 100, 0), c('FR', 101)], 'DE', o), 'FR', 'no live servers left');
+  assert.equal(keepOrPick([c('DE', 100), c('FR', 101)], 'DE', { ...o, userCC: 'DE' }), 'FR', 'now the user country');
+  assert.equal(keepOrPick([c('DE', 100), c('FR', 101)], null, o), 'FR', 'first pick is the best');
+});
+
+test('a select during a slow fetch loads the new country right away', async () => {
+  const gate = {};
+  gate.promise = new Promise((r) => { gate.open = r; });
+  const { engine, last, posts, requests } = setup(await makeWeb(), { gate });
+  const tick = () => new Promise((r) => setImmediate(r));
+  const until = async (f) => { for (let i = 0; i < 500 && !f(); i++) await tick(); assert.ok(f(), 'condition reached'); };
+  const init = engine.handle({ type: 'init' });
+  await until(() => requests.includes('https://o0/opinion.json'));
+  engine.handle({ type: 'select', cc: 'DE' });
+  await until(() => posts.some((p) => p.state.selected === 'DE' && p.state.best.length === 6));
+  assert.equal(last().phase, 'fetching', 'the slow fetch is still pending');
+  gate.open();
+  await init;
+  assert.equal(last().selected, 'DE');
+  assert.equal(last().best.length, 6);
 });

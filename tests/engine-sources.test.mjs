@@ -127,3 +127,33 @@ test('loadSources reads opinion files and onionoo defensively', async () => {
   assert.equal(none[0].ok, false);
   assert.equal(none[0].missing, true);
 });
+
+test('conditional requests: a 304 keeps the cached text and refreshes its save time', async () => {
+  const memory = createMemoryStore();
+  const c = { sources: [{ id: 'onionoo', kind: 'onionoo', mirrors: ['https://tor/x'] }] };
+  const body = JSON.stringify({ relays: [{ country: 'de', exit_probability: 0.5 }] });
+  const sent = [];
+  let clock = 100;
+  const fetchFn = async (url, init) => {
+    sent.push(init.headers?.['If-None-Match'] ?? null);
+    if (init.headers?.['If-None-Match'] === '"v1"') return { ok: false, status: 304, headers: { get: () => null }, text: async () => '' };
+    return res(body, { etag: '"v1"' });
+  };
+  const wanted = { countries: [], mixed: false };
+  const opts = { fetchFn, memory, wanted, now: () => (clock += 10), conditional: true };
+  await loadSources(c, opts);
+  const [r] = await loadSources(c, opts);
+  assert.deepEqual(sent, [null, '"v1"']);
+  assert.equal(r.ok, true);
+  assert.equal(r.fromCache, false);
+  assert.equal(r.cachedAt, null);
+  assert.deepEqual(r.data.tor, { DE: { exits: 1, exitProb: 0.5 } });
+  const kept = await memory.getList('onionoo:details');
+  assert.equal(kept.text, body);
+  assert.equal(kept.etag, '"v1"');
+  assert.equal(kept.t, 120, 'save time refreshed');
+  // not sent unless asked for (browsers would preflight it and raw.githubusercontent answers 403)
+  sent.length = 0;
+  await loadSources(c, { ...opts, conditional: false });
+  assert.deepEqual(sent, [null]);
+});
