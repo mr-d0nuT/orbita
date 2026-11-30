@@ -19,55 +19,8 @@ const ALIASES = {
   'ivory coast': 'CI', "cote d'ivoire": 'CI', 'cote divoire': 'CI', 'uae': 'AE', laos: 'LA',
   syria: 'SY', palestine: 'PS', brunei: 'BN', 'cape verde': 'CV', 'east timor': 'TL',
   swaziland: 'SZ', burma: 'MM', 'democratic republic of the congo': 'CD', 'dr congo': 'CD',
-  'republic of the congo': 'CG', bolivia: 'BO', venezuela: 'VE', tanzania: 'TZ', kosovo: 'XK',
+  'republic of the congo': 'CG', bolivia: 'BO', venezuela: 'VE', tanzania: 'TZ', kosovo: 'XK', myanmar: 'MM', congo: 'CG', 'congo kinshasa': 'CD', 'congo brazzaville': 'CG',
 };
-
-// Exceptionally reserved codes that DisplayNames resolves but are not countries.
-const NOT_COUNTRY = new Set(['UK', 'EU', 'UN', 'EZ', 'AC', 'CP', 'DG', 'EA', 'IC', 'TA', 'QO', 'ZZ']);
-const REVERSE = new Map();
-for (let i = 0; i < 26; i++) {
-  for (let j = 0; j < 26; j++) {
-    const cc = String.fromCharCode(A + i, A + j);
-    let n;
-    try { n = REGION_EN.of(cc); } catch { continue; }
-    // DisplayNames echoes the code back for unassigned regions.
-    if (NOT_COUNTRY.has(cc) || !n || n === cc || n === 'Unknown Region') continue;
-    if (!REVERSE.has(key(n))) REVERSE.set(key(n), cc);
-    REVERSE.set(key(cc), cc);
-  }
-}
-for (const [k, v] of Object.entries(ALIASES)) REVERSE.set(k, v);
-
-export function normalizeCC(input) {
-  if (typeof input !== 'string') return null;
-  const s = input.trim();
-  if (!s) return null;
-  // Flag emoji = two regional indicator symbols.
-  const cps = [...s];
-  if (cps.length === 2 && cps.every((c) => c.codePointAt(0) >= 0x1f1e6 && c.codePointAt(0) <= 0x1f1ff)) {
-    const cc = cps.map((c) => String.fromCharCode(c.codePointAt(0) - 0x1f1e6 + A)).join('');
-    return REVERSE.get(key(cc)) === cc ? cc : null;
-  }
-  return REVERSE.get(key(s)) ?? null;
-}
-
-export function countryName(cc) {
-  try { return REGION_ES.of(String(cc).toUpperCase()) || String(cc); } catch { return String(cc); }
-}
-
-export function flag(cc) {
-  const c = String(cc).toUpperCase();
-  if (!/^[A-Z]{2}$/.test(c)) return '🏳️';
-  return String.fromCodePoint(...[...c].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - A));
-}
-
-export function distanceKm([lat1, lon1], [lat2, lon2]) {
-  const r = Math.PI / 180;
-  const dLat = (lat2 - lat1) * r;
-  const dLon = (lon2 - lon1) * r;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
-  return 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
 
 // Approximate country centroids [lat, lon].
 export const CENTROIDS = {
@@ -111,4 +64,60 @@ export const CENTROIDS = {
   UG: [1.37, 32.29], US: [37.09, -95.71], UY: [-32.52, -55.77], UZ: [41.38, 64.59], VA: [41.9, 12.45],
   VC: [12.98, -61.29], VE: [6.42, -66.59], VN: [14.06, 108.28], VU: [-15.38, 166.96], WS: [-13.76, -172.1],
   XK: [42.6, 20.9], YE: [15.55, 48.52], ZA: [-30.56, 22.94], ZM: [-13.13, 27.85], ZW: [-19.02, 29.15],
+  AI: [18.22, -63.07], AQ: [-82.86, 135], AS: [-14.27, -170.13], AW: [12.52, -69.97], AX: [60.18, 19.92],
+  BL: [17.9, -62.83], BM: [32.31, -64.75], BQ: [12.18, -68.24], BV: [-54.42, 3.41], CC: [-12.16, 96.87],
+  CK: [-21.24, -159.78], CW: [12.17, -68.99], CX: [-10.45, 105.69], EH: [24.22, -12.89], FK: [-51.8, -59.52],
+  FO: [61.89, -6.91], GF: [3.93, -53.13], GG: [49.46, -2.58], GI: [36.14, -5.35], GL: [71.71, -42.6],
+  GP: [16.27, -61.55], GS: [-54.43, -36.59], GU: [13.44, 144.79], HM: [-53.08, 73.5], IM: [54.24, -4.55],
+  IO: [-6.34, 71.88], JE: [49.21, -2.13], KY: [19.31, -81.25], MF: [18.08, -63.05], MP: [15.1, 145.67],
+  MQ: [14.64, -61.02], MS: [16.74, -62.19], NC: [-20.9, 165.62], NF: [-29.04, 167.95], NU: [-19.05, -169.87],
+  PF: [-17.68, -149.41], PM: [46.94, -56.27], PN: [-24.7, -127.44], RE: [-21.12, 55.54], SH: [-24.14, -10.03],
+  SJ: [77.55, 23.67], SX: [18.04, -63.07], TC: [21.69, -71.8], TF: [-49.28, 69.35], TK: [-8.97, -171.86],
+  UM: [19.28, 166.65], VG: [18.42, -64.64], VI: [18.34, -64.9], WF: [-13.77, -177.16], YT: [-12.83, 45.17],
 };
+
+const REVERSE = new Map();
+for (let i = 0; i < 26; i++) {
+  for (let j = 0; j < 26; j++) {
+    const cc = String.fromCharCode(A + i, A + j);
+    let n;
+    try { n = REGION_EN.of(cc); } catch { continue; }
+    // DisplayNames echoes the code back for unassigned regions.
+    // Only current regions (CENTROIDS keys): ICU also resolves retired codes (DD, CS, AN...).
+    if (!CENTROIDS[cc] || !n || n === cc || n === 'Unknown Region') continue;
+    if (!REVERSE.has(key(n))) REVERSE.set(key(n), cc);
+    REVERSE.set(key(cc), cc);
+  }
+}
+for (const [k, v] of Object.entries(ALIASES)) REVERSE.set(k, v);
+
+export function normalizeCC(input) {
+  if (typeof input !== 'string') return null;
+  const s = input.trim();
+  if (!s) return null;
+  // Flag emoji = two regional indicator symbols.
+  const cps = [...s];
+  if (cps.length === 2 && cps.every((c) => c.codePointAt(0) >= 0x1f1e6 && c.codePointAt(0) <= 0x1f1ff)) {
+    const cc = cps.map((c) => String.fromCharCode(c.codePointAt(0) - 0x1f1e6 + A)).join('');
+    return REVERSE.get(key(cc)) === cc ? cc : null;
+  }
+  return REVERSE.get(key(s)) ?? null;
+}
+
+export function countryName(cc) {
+  try { return REGION_ES.of(String(cc).toUpperCase()) || String(cc); } catch { return String(cc); }
+}
+
+export function flag(cc) {
+  const c = String(cc).toUpperCase();
+  if (!/^[A-Z]{2}$/.test(c)) return '🏳️';
+  return String.fromCodePoint(...[...c].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - A));
+}
+
+export function distanceKm([lat1, lon1], [lat2, lon2]) {
+  const r = Math.PI / 180;
+  const dLat = (lat2 - lat1) * r;
+  const dLon = (lon2 - lon1) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
+}

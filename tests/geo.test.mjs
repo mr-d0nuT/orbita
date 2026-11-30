@@ -33,20 +33,31 @@ test('every centroid is a valid region', () => {
   }
 });
 
-test('real source file names normalize', { skip: !fs.existsSync(DIR('0xRadikal_Free-v2ray-Configs')) }, () => {
-  for (const repo of ['0xRadikal_Free-v2ray-Configs', 'SoliSpirit_v2ray-configs']) {
-    const f = DIR(repo);
-    if (!fs.existsSync(f)) continue;
-    const j = JSON.parse(fs.readFileSync(f, 'utf8'));
-    for (const { path } of j.tree || j) {
-      if (!path.startsWith('Countries/')) continue;
-      const base = path.slice(10).replace(/\.[^.]*$/, '');
-      if (base === 'Unknown' || base === 'index') continue;
-      assert.ok(normalizeCC(base), base);
+test('current codes win over retired ICU codes', () => {
+  const cases = { Germany: 'DE', Serbia: 'RS', Zimbabwe: 'ZW', Vanuatu: 'VU', Yemen: 'YE', 'Curaçao': 'CW',
+    Myanmar: 'MM', Congo: 'CG', Benin: 'BJ', France: 'FR', Russia: 'RU' };
+  for (const [k, v] of Object.entries(cases)) assert.equal(normalizeCC(k), v, k);
+  for (const x of ['DD', 'AN', 'CS', 'YU', 'SU', 'FX', 'EU', 'ZZ']) assert.equal(normalizeCC(x), null, x);
+});
+
+test('everything normalizeCC can return is a current region with a centroid', () => {
+  const dn = new Intl.DisplayNames('en', { type: 'region' });
+  for (let i = 65; i < 91; i++) for (let j = 65; j < 91; j++) {
+    const cc = String.fromCharCode(i, j);
+    for (const input of [cc, dn.of(cc)]) {
+      const r = normalizeCC(input);
+      if (r !== null) assert.ok(CENTROIDS[r], `${input} -> ${r}`);
     }
   }
 });
 
-function DIR(repo) {
-  return `/private/tmp/claude-501/-Users-mr-donut/bbfda9dc-faad-4d07-b59c-cf6d75d6048a/scratchpad/sources/gh/tree_${repo}.json`;
-}
+test('real source file labels normalize to a code with a centroid', () => {
+  const file = new URL('./fixtures/country-labels.txt', import.meta.url);
+  const labels = fs.readFileSync(file, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+  assert.ok(labels.length > 50);
+  for (const l of labels) {
+    if (/^(unknown|index)$/i.test(l)) { assert.equal(normalizeCC(l), null, l); continue; }
+    const cc = normalizeCC(l);
+    assert.ok(cc && CENTROIDS[cc], l);
+  }
+});
