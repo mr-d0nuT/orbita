@@ -5,19 +5,23 @@ import { countryName, flag, distanceKm, CENTROIDS } from './geo.js';
 
 const H = 3600e3;
 export const W = {
-  VERIFIED_OK: 100,          // funcionó de verdad aquí (país correcto)
-  VERIFIED_WRONG: -100,      // salió por otro país
+  // Los niveles están separados para que el orden del §7.1 se cumpla también
+  // con factores combinados: el rango de los niveles inferiores
+  // (latencia -40..30, estabilidad 0..4, protocolo ±5) es menor que cada salto.
+  VERIFIED_OK: 1000,         // funcionó de verdad aquí (país correcto)
+  VERIFIED_WRONG: -1000,     // salió por otro país
   VERIFIED_WINDOW: 7 * 24 * H,
-  OPINION_OK: 40,
+  OPINION_OK: 100,
   OPINION_RATE: 20,
-  OPINION_BAD: -60,
+  OPINION_BAD: -100,
   OPINION_MAX_AGE: 3 * H,
   LATENCY: 30,
   LATENCY_CAP_MS: 1500,
   SILENT: -40,               // sin respuesta en las últimas SILENT_PROBES
   SILENT_PROBES: 3,
-  STABILITY: 10,
+  STABILITY: 4,
   STABILITY_MIN_PROBES: 3,
+  PROTOCOL_SCALE: 0.2,       // protocolWeight (±25) pasa a desempate (±5)
   COUNTRY_RESPONDING: 2,     // por servidor vivo (con tope)
   COUNTRY_RESPONDING_CAP: 10,
   DISTANCE_BONUS: 10,
@@ -25,49 +29,53 @@ export const W = {
 };
 
 function latestMs(probes) {
-  const sorted = [...probes].sort((a, b) => b.t - a.t);
-  const hit = sorted.find((p) => p.ms != null);
+  const sorted = (Array.isArray(probes) ? probes : []).filter((p) => p && typeof p === 'object')
+    .sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0));
+  const hit = sorted.find((p) => Number.isFinite(p.ms));
   return { sorted, ms: hit ? hit.ms : null };
 }
 
 function opinionFresh(s, now) {
-  return s.opinion && now - s.opinion.t <= W.OPINION_MAX_AGE;
+  return Boolean(s.opinion) && now - s.opinion.t <= W.OPINION_MAX_AGE;
 }
 
 export function scoreServer(s, ctx) {
   let score = 0;
-  const recent = (s.local?.verified ?? []).filter((v) => ctx.now - v.t <= W.VERIFIED_WINDOW);
+  const verified = Array.isArray(s.local?.verified) ? s.local.verified : [];
+  const recent = verified.filter((v) => v && ctx.now - v.t <= W.VERIFIED_WINDOW);
   if (recent.some((v) => v.ok && (s.cc == null || v.cc === s.cc))) score += W.VERIFIED_OK;
   else if (s.cc != null && recent.some((v) => v.cc !== s.cc)) score += W.VERIFIED_WRONG;
 
   if (opinionFresh(s, ctx.now)) {
-    score += s.opinion.ok ? W.OPINION_OK + s.opinion.okRate * W.OPINION_RATE : W.OPINION_BAD;
+    const rate = Math.min(Math.max(Number(s.opinion.okRate) || 0, 0), 1);
+    score += s.opinion.ok ? W.OPINION_OK + rate * W.OPINION_RATE : W.OPINION_BAD;
   }
 
-  const probes = s.local?.probes ?? [];
-  const { sorted, ms } = latestMs(probes);
-  if (ms != null) score += W.LATENCY * (1 - Math.min(ms, W.LATENCY_CAP_MS) / W.LATENCY_CAP_MS);
+  const { sorted, ms } = latestMs(s.local?.probes);
+  if (ms != null) score += W.LATENCY * (1 - Math.min(Math.max(ms, 0), W.LATENCY_CAP_MS) / W.LATENCY_CAP_MS);
   const last = sorted.slice(0, W.SILENT_PROBES);
-  if (last.length >= W.SILENT_PROBES && last.every((p) => p.ms == null)) score += W.SILENT;
-  if (probes.length >= W.STABILITY_MIN_PROBES) {
-    score += W.STABILITY * (probes.filter((p) => p.ms != null).length / probes.length);
+  if (last.length >= W.SILENT_PROBES && last.every((p) => !Number.isFinite(p.ms))) score += W.SILENT;
+  if (sorted.length >= W.STABILITY_MIN_PROBES) {
+    score += W.STABILITY * (sorted.filter((p) => Number.isFinite(p.ms)).length / sorted.length);
   }
 
-  return score + protocolWeight(s, ctx.censor);
+  score += W.PROTOCOL_SCALE * protocolWeight(s, ctx.censor);
+  return Number.isFinite(score) ? score : 0;
 }
 
 function isResponding(s, now) {
-  const probes = s.local?.probes ?? [];
-  if (probes.length) return latestMs(probes).sorted[0].ms != null;
+  const { sorted } = latestMs(s.local?.probes);
+  if (sorted.length) return Number.isFinite(sorted[0].ms);
   return Boolean(opinionFresh(s, now) && s.opinion.ok);
 }
 
 export function summarizeCountry(cc, views, extra, ctx) {
-  const mine = views.filter((v) => v.cc === cc);
+  const mine = (Array.isArray(views) ? views : []).filter((v) => v && v.cc === cc);
   const live = mine.filter((v) => isResponding(v, ctx.now));
-  const msList = mine.map((v) => latestMs(v.local?.probes ?? []).ms).filter((m) => m != null);
+  const msList = mine.map((v) => latestMs(v.local?.probes).ms).filter((m) => m != null);
   const fresh = mine.filter((v) => opinionFresh(v, ctx.now));
   const best = mine.reduce((m, v) => Math.max(m, scoreServer(v, ctx)), -Infinity);
+  const score = (mine.length ? best : 0) + W.COUNTRY_RESPONDING * Math.min(live.length, W.COUNTRY_RESPONDING_CAP);
   return {
     cc,
     name: countryName(cc),
@@ -75,12 +83,12 @@ export function summarizeCountry(cc, views, extra, ctx) {
     total: mine.length,
     responding: live.length,
     bestMs: msList.length ? Math.min(...msList) : null,
-    vias: { vpn: mine.length, vpngate: extra.vpngate, tor: extra.tor },
+    vias: { vpn: mine.length, vpngate: Number(extra?.vpngate) || 0, tor: Number(extra?.tor) || 0 },
     video: {
-      netflix: fresh.some((v) => v.opinion.video.netflix === 'full' || v.opinion.video.netflix === 'originals'),
-      youtube: fresh.some((v) => v.opinion.video.youtube === true),
+      netflix: fresh.some((v) => v.opinion.video?.netflix === 'full' || v.opinion.video?.netflix === 'originals'),
+      youtube: fresh.some((v) => v.opinion.video?.youtube === true),
     },
-    score: (mine.length ? best : 0) + W.COUNTRY_RESPONDING * Math.min(live.length, W.COUNTRY_RESPONDING_CAP),
+    score: Number.isFinite(score) ? score : 0,
   };
 }
 
@@ -89,6 +97,7 @@ export function pickAuto(countries, { userCC, videoOnly, userLoc }) {
   let bestScore = -Infinity;
   for (const c of countries) {
     if (userCC && c.cc === userCC) continue;
+    if (!(c.responding > 0)) continue; // sin servidores vivos no se elige
     if (videoOnly && !(c.video.netflix || c.video.youtube)) continue;
     let sc = c.score;
     if (userLoc && CENTROIDS[c.cc]) {

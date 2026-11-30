@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { parseLink } from '../js/shared/links.js';
 import { detectCensorship, protocolWeight } from '../js/shared/censor.js';
 
 test('detectCensorship: mirrors, failed probes, healthy network', () => {
@@ -19,9 +20,18 @@ test('protocolWeight: censor mode favours reality/tls443, penalises plain ss/vme
   assert.equal(protocolWeight({ ...base, tls: 'reality' }, true), 25);
   assert.equal(protocolWeight({ ...base, tls: 'tls', port: 443, cdn: true }, true), 25);
   assert.equal(protocolWeight({ ...base, tls: 'tls', port: 8443 }, true), 0);
-  assert.equal(protocolWeight({ ...base, proto: 'hysteria2' }, true), 10);
+  const hy2 = parseLink('hysteria2://pw@1.2.3.4:443?sni=x.com#n');
+  assert.equal(hy2.proto, 'hysteria2');
+  assert.equal(hy2.port, 443);
+  assert.equal(protocolWeight({ ...hy2, cdn: false }, true), 10);
   assert.equal(protocolWeight({ ...base, proto: 'ss' }, true), -25);
   assert.equal(protocolWeight({ ...base, proto: 'vmess' }, true), -25);
   assert.equal(protocolWeight({ ...base, tls: 'reality' }, false), 0);
   assert.equal(protocolWeight({ ...base, cdn: true }, false), -15);
+});
+
+test('detectCensorship tolerates partial data', () => {
+  assert.equal(detectCensorship({}), false);
+  assert.equal(detectCensorship({ sources: [null, { ok: false }, { ok: false }], probes: undefined }), true);
+  assert.equal(detectCensorship({ sources: 'x', probes: { tried: 'a' } }), false);
 });

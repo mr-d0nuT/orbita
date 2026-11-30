@@ -101,3 +101,39 @@ test('nextRung', () => {
   assert.equal(nextRung({ ...s, triedBatches: 2, censor: true, hasVpngate: false }), 'tor');
   assert.equal(nextRung({ ...s, triedBatches: 2, censor: true, hasVpngate: false, hasTor: false }), 'other-country');
 });
+
+test('tier order holds for combined factors', () => {
+  const all = [1, 2, 3].map((t) => ({ t: now - t, ms: 10 }));
+  const c = { censor: true, now };
+  const plainBest = srv({ tls: 'reality', local: { probes: all, verified: [] } });
+  const opinionOnly = srv({ opinion: opinion(), proto: 'vmess', tls: 'none', port: 80 });
+  const verifiedOnly = srv({ tls: 'none', port: 80, proto: 'ss', local: { probes: [], verified: [{ t: now - H, cc: 'DE', ok: true }] } });
+  const opinionBest = srv({ tls: 'reality', opinion: opinion(), local: { probes: all, verified: [] } });
+  assert.ok(scoreServer(opinionOnly, c) > scoreServer(plainBest, c));
+  assert.ok(scoreServer(verifiedOnly, c) > scoreServer(opinionBest, c));
+  const badOpinion = srv({ opinion: opinion({ ok: false }), tls: 'reality', local: { probes: all, verified: [] } });
+  const worstPlain = srv({ proto: 'ss', tls: 'none', port: 80, local: { probes: [1, 2, 3].map((t) => ({ t: now - t, ms: null })), verified: [] } });
+  assert.ok(scoreServer(worstPlain, c) > scoreServer(badOpinion, c));
+});
+
+test('pickAuto skips countries with no live servers', () => {
+  const dead = country('FR', 1000, { responding: 0 });
+  const live = country('DE', 10);
+  const o = { userCC: null, videoOnly: false, userLoc: null };
+  assert.equal(pickAuto([dead, live], o), 'DE');
+  assert.equal(pickAuto([dead], o), null);
+  assert.equal(pickAuto([country('NL', 0, { total: 0, responding: 0, vias: { vpn: 0, vpngate: 3, tor: 1 } }), country('IT', -5)], o), 'IT');
+  assert.equal(pickAuto([country('ES', 50)], { ...o, userCC: 'ES' }), null);
+});
+
+test('scoring and summaries survive partial remote data', () => {
+  const messy = srv({ opinion: { ok: true, t: now }, local: { probes: undefined } });
+  assert.ok(Number.isFinite(scoreServer(messy, ctx)));
+  const weird = srv({ opinion: { ok: true, okRate: 'x', t: now, video: undefined }, local: { probes: [null, { t: 'a', ms: 'b' }], verified: undefined } });
+  assert.ok(Number.isFinite(scoreServer(weird, ctx)));
+  const v = summarizeCountry('DE', [messy, weird], undefined, ctx);
+  assert.ok(Number.isFinite(v.score));
+  assert.deepEqual(v.video, { netflix: false, youtube: false });
+  assert.deepEqual(v.vias, { vpn: 2, vpngate: 0, tor: 0 });
+  assert.equal(summarizeCountry('DE', undefined, {}, ctx).total, 0);
+});
