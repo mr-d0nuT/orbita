@@ -91,7 +91,7 @@ function parseSs(line) {
     const userinfo = rest.slice(0, at);
     hp = splitHostPort(rest.slice(at + 1));
     const plain = safeDecode(userinfo);
-    cred = plain.includes(':') ? plain : b64decode(userinfo);
+    cred = plain.includes(':') ? plain : b64decode(plain);
   } else {
     const whole = b64decode(rest);
     const i = whole ? whole.lastIndexOf('@') : -1;
@@ -137,20 +137,26 @@ export function parseLink(line) {
   if (typeof line !== 'string') return null;
   const s = line.trim();
   if (!s || s.length > MAX_LINE) return null;
-  const m = /^([a-z0-9]+):\/\//.exec(s);
-  if (!m || !PROTOS.has(m[1])) return null;
-  const proto = m[1];
+  const m = /^([a-z0-9]+):\/\//i.exec(s);
+  if (!m) return null;
+  let proto = m[1].toLowerCase();
+  if (proto === 'hy2') proto = 'hysteria2';
+  if (!PROTOS.has(proto)) return null;
   if (proto === 'vmess') return parseVmess(s);
   if (proto === 'ss') return parseSs(s);
   return parseUrlLike(s, proto);
 }
 
 export function renameLink(raw, name) {
-  if (raw.startsWith('vmess://')) {
-    const json = b64decode(raw.slice('vmess://'.length).split('#')[0]);
-    const o = JSON.parse(json);
-    o.ps = name;
-    return 'vmess://' + b64encode(JSON.stringify(o));
+  if (/^vmess:\/\//i.test(raw)) {
+    try {
+      const o = JSON.parse(b64decode(raw.slice('vmess://'.length).split('#')[0]));
+      if (!o || typeof o !== 'object') return raw;
+      o.ps = name;
+      return 'vmess://' + b64encode(JSON.stringify(o));
+    } catch {
+      return raw;
+    }
   }
   const hash = raw.indexOf('#');
   const base = hash >= 0 ? raw.slice(0, hash) : raw;

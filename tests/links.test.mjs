@@ -91,3 +91,27 @@ test('parseList accepts base64 and dedupes', () => {
   assert.equal(parseList(b64).length, 7);
   assert.equal(parseList('').length, 0);
 });
+
+test('parseLink accepts percent-encoded base64 padding in ss userinfo', () => {
+  const s = parseLink('ss://YWVzLTI1Ni1nY206cHc%3D@example.com:8388#x');
+  assert.equal(s.cred, 'aes-256-gcm:pw');
+  assert.equal(s.host, 'example.com');
+});
+
+test('parseLink accepts uppercase scheme', () => {
+  const s = parseLink(valid[0].replace(/^vless/, 'VLESS'));
+  assert.equal(s.proto, 'vless');
+  assert.equal(s.host, '203.0.113.10');
+});
+
+test('parseLink accepts hy2 alias', () => {
+  const s = parseLink('hy2://hy2pass@203.0.113.40:8443?sni=example.com#h');
+  assert.equal(s.proto, 'hysteria2');
+  assert.equal(s.tls, 'tls');
+});
+
+test('renameLink never throws on malformed vmess', () => {
+  assert.equal(renameLink('vmess://!!!', 'x'), 'vmess://!!!');
+  const bad = 'vmess://' + Buffer.from('not json').toString('base64');
+  assert.equal(renameLink(bad, 'x'), bad);
+});
