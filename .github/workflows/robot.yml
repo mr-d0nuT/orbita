@@ -1,0 +1,76 @@
+# Robot de apoyo de Órbita: cada hora prueba servidores gratuitos de punta a punta con sing-box
+# y publica solo veredictos (opinion.json, status.json) y la lista de VPN Gate en la rama `data`.
+#
+# Sobre la inactividad: la documentación de GitHub (events-that-trigger-workflows, «schedule»)
+# dice que en repos públicos los workflows programados se desactivan solos tras 60 días sin
+# actividad en el repositorio, y que solo corren desde la rama por defecto. La documentación NO
+# precisa qué cuenta como «actividad». Por eso cada pasada publica un commit nuevo en `data`
+# (un push cada hora): es lo más cercano a actividad real que podemos garantizar sin tocar `main`.
+# Si aun así GitHub lo desactivara, se reactiva en Actions > Robot > Enable workflow
+# (y workflow_dispatch sigue disponible a mano).
+name: Robot
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: robot
+  cancel-in-progress: false
+
+env:
+  # Última versión estable verificada (sintaxis de configuración 1.14). Para actualizar: cambiar
+  # versión y SHA-256 (gh api repos/SagerNet/sing-box/releases/latest -> assets[].digest).
+  SINGBOX_VERSION: '1.14.6'
+  SINGBOX_SHA256: '273e16c1c7881bee94d71e2e38f5bbb5e14971995fd8dd4e145394bf6d23311b'
+
+jobs:
+  robot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Traer la rama data anterior a prev/
+        run: |
+          mkdir -p prev
+          if git fetch --depth=1 origin data:refs/remotes/origin/data; then
+            git archive origin/data | tar -x -C prev
+          else
+            echo "No existe la rama data todavía: primera pasada"
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Instalar sing-box ${{ env.SINGBOX_VERSION }} (SHA-256 comprobado)
+        run: |
+          f="sing-box-${SINGBOX_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/$f"
+          echo "${SINGBOX_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/sing-box-${SINGBOX_VERSION}-linux-amd64/sing-box" /usr/local/bin/sing-box
+          sing-box version
+
+      - name: Pasada del robot
+        run: node robot/run.mjs --out out --prev prev
+
+      - name: Publicar out/ como único commit de data
+        run: |
+          test -s out/status.json
+          mv out "$RUNNER_TEMP/publish"
+          git checkout --orphan data-publish
+          git rm -rfq --ignore-unmatch .
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "$RUNNER_TEMP/publish/." .
+          git add -A
+          git -c user.name=orbita-robot -c user.email=orbita-robot@users.noreply.github.com \
+            commit -qm "robot: $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f origin HEAD:data

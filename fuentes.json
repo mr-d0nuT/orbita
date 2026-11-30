@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "note": "Lo leen el robot y la app. mirrors = URLs base en orden (raw.githubusercontent -> jsDelivr), todas con CORS * verificado. by-country: index (JSON con countries[].file) o listing (API de jsDelivr, plano) + pattern con {name}. mixed: files relativos a la base. La etiqueta de pais sale del nombre del archivo (geo.normalizeCC).",
+  "sources": [
+    {
+      "id": "radikal",
+      "kind": "v2ray-by-country",
+      "mirrors": [
+        "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main",
+        "https://cdn.jsdelivr.net/gh/0xRadikal/Free-v2ray-Configs@main"
+      ],
+      "index": "Countries/index.json",
+      "pattern": "Countries/{name}.txt"
+    },
+    {
+      "id": "soli",
+      "kind": "v2ray-by-country",
+      "mirrors": [
+        "https://raw.githubusercontent.com/SoliSpirit/v2ray-configs/main",
+        "https://cdn.jsdelivr.net/gh/SoliSpirit/v2ray-configs@main"
+      ],
+      "listing": { "url": "https://data.jsdelivr.com/v1/packages/gh/SoliSpirit/v2ray-configs@main?structure=flat", "dir": "/Countries/", "ext": ".txt" },
+      "pattern": "Countries/{name}.txt"
+    },
+    {
+      "id": "barry",
+      "kind": "v2ray-mixed",
+      "mirrors": [
+        "https://raw.githubusercontent.com/barry-far/V2ray-Config/main",
+        "https://cdn.jsdelivr.net/gh/barry-far/V2ray-Config@main"
+      ],
+      "files": ["All_Configs_Sub.txt"]
+    },
+    {
+      "id": "matin",
+      "kind": "v2ray-mixed",
+      "mirrors": [
+        "https://raw.githubusercontent.com/MatinGhanbari/v2ray-configs/main",
+        "https://cdn.jsdelivr.net/gh/MatinGhanbari/v2ray-configs@main"
+      ],
+      "files": ["subscriptions/v2ray/all_sub.txt"]
+    },
+    {
+      "id": "mahdi",
+      "kind": "v2ray-mixed",
+      "mirrors": [
+        "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master",
+        "https://cdn.jsdelivr.net/gh/mahdibland/V2RayAggregator@master"
+      ],
+      "files": ["Eternity.txt"]
+    },
+    {
+      "id": "onionoo",
+      "kind": "onionoo",
+      "mirrors": [
+        "https://onionoo.torproject.org/details?type=relay&running=true&flag=Exit&fields=country,exit_probability,observed_bandwidth"
+      ]
+    },
+    {
+      "id": "opinion",
+      "kind": "opinion",
+      "mirrors": [
+        "https://raw.githubusercontent.com/mr-d0nuT/orbita/data",
+        "https://cdn.jsdelivr.net/gh/mr-d0nuT/orbita@data"
+      ],
+      "files": ["opinion.json", "vpngate.json", "status.json"]
+    }
+  ]
+}
