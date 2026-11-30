@@ -118,6 +118,11 @@ Su papel es el de las «autoridades de medición» de Tor: mide lo que el client
 - **El circuito**, inspirado en Tor Browser: Tú (🇪🇸) → Servidor (🇩🇪, protocolo, ms) → Internet.
 - Selector de país: bandera, nombre, servidores que responden ahora, latencia medida, vías disponibles (⚡ VPN · 🛡 VPN Gate · 🧅 Tor) y, en A1, insignias de vídeo (Netflix, YouTube…). «Automático» primero. Filtro «para vídeo».
 - Detrás, un **globo 3D** con los servidores vivos y un arco desde tu país al elegido; las pruebas en curso se ven como pulsos en el globo («el cerebro trabajando»). Se carga después del primer pintado, respeta «reducir movimiento» y tiene versión ligera para móviles lentos.
+- **Dirección visual elegida por el usuario (30/11): la «A»** (`design/direccion-a.html`): globo de puntos a pantalla completa, marcador «TÚ», arco discontinuo con pulsos. La esfera «CONECTAR» (planeta con anillo y satélite animado) es un botón **pequeño a la izquierda de la fila «CIRCUITO PREVISTO»** (≥ 56 px en móvil); el globo queda libre en el centro.
+- **El globo es interactivo** (petición del usuario, 30/11):
+  - Tocar un punto de servidores (o su país) **lo selecciona al instante**: el arco salta allí con una animación y se actualizan el país elegido y el estado. Zonas táctiles ≥ 32 px.
+  - **Zoom:** pellizco en el móvil, rueda o trackpad en el Mac, y botones +/−.
+  - **Girar arrastrando** con el ratón o el dedo a derecha e izquierda, con inercia, y botón «centrar» que vuelve a tu posición.
 - Claro y oscuro.
 
 ### 7.3 Conectar y conexión inteligente
