@@ -1,0 +1,4 @@
+node_modules/
+out/
+prev/
+.DS_Store
