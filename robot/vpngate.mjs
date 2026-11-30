@@ -4,6 +4,9 @@
 // TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64
 // Operator/Message son texto libre (pueden llevar comas), así que se toman las 12 primeras
 // columnas desde el principio y la configuración desde el final.
+// Directivas de OpenVPN que ejecutan código o abren puertas en el cliente: la configuración entera se descarta.
+const DANGEROUS = /^\s*(script-security|up|down|route-up|route-pre-down|ipchange|learn-address|client-connect|client-disconnect|tls-verify|auth-user-pass-verify|plugin|setenv|management|dev-node|config|push)\b/im;
+
 export function parseVpnGateCsv(text) {
   const out = [];
   for (const raw of String(text).split(/\r?\n/)) {
@@ -14,6 +17,7 @@ export function parseVpnGateCsv(text) {
     const b64 = f[f.length - 1].trim();
     let ovpn;
     try { ovpn = Buffer.from(b64, 'base64').toString('utf8'); } catch { continue; }
+    if (DANGEROUS.test(ovpn)) continue;
     const proto = /^\s*proto\s+(tcp|udp)/im.exec(ovpn)?.[1].toLowerCase();
     const remote = /^\s*remote\s+\S+\s+(\d+)/im.exec(ovpn);
     const port = remote ? Number(remote[1]) : NaN;

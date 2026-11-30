@@ -37,3 +37,13 @@ test('isCloudflareIp', () => {
   assert.equal(isCloudflareIp('8.8.8.8', c), false);
   assert.equal(isCloudflareIp('no-es-ip', c), false);
 });
+
+test('parseVpnGateCsv descarta configs con directivas que ejecutan código', () => {
+  const row = (id, extra) => {
+    const ovpn = `client\r\ndev tun\r\nproto tcp\r\nremote 203.0.113.9 443\r\n${extra}\r\n`;
+    return `${id},203.0.113.9,1,1,1000000,Japan,JP,1,1,1,1,2weeks,Op,,${Buffer.from(ovpn).toString('base64')}`;
+  };
+  const text = ['*vpn_servers', '#HostName,IP', row('ok1', 'cipher AES-128-CBC'), row('bad1', 'up /tmp/x.sh'),
+    row('bad2', 'Script-Security 2'), row('bad3', 'plugin /tmp/p.so'), row('bad4', '  tls-verify /x'), row('ok2', 'upfoo-not-a-directive 1')].join('\n');
+  assert.deepEqual(parseVpnGateCsv(text).map((r) => r.id), ['ok1', 'ok2']);
+});

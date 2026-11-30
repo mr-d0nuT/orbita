@@ -14,7 +14,7 @@ import { toOutbound, buildConfig, bisectValid } from './singbox.mjs';
 import { testThrough, speedThrough, videoThrough, pool } from './tester.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const VPNGATE_URL = 'http://www.vpngate.net/api/iphone/';
+const VPNGATE_URL = 'https://www.vpngate.net/api/iphone/';
 const CF_FALLBACK = [
   '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
   '108.162.192.0/18', '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17',
@@ -128,9 +128,17 @@ async function withSingbox(servers, { singbox, tmp, basePort }, fn) {
   const { config, ports } = await buildConfig(valid, basePort);
   const cfg = path.join(tmp, 'run.json');
   fs.writeFileSync(cfg, JSON.stringify(config));
-  const child = spawn(singbox, ['run', '-c', cfg], { stdio: 'ignore' });
+  const child = spawn(singbox, ['run', '-c', cfg], { stdio: ['ignore', 'ignore', 'pipe'] });
   let exited = false;
-  const exit = new Promise((r) => child.once('exit', () => { exited = true; r(); }));
+  let errBuf = '';
+  child.stderr.on('data', (d) => {
+    errBuf += d;
+    const lines = errBuf.split('\n');
+    errBuf = lines.pop();
+    for (const l of lines) if (l.trim()) console.log('[sing-box]', l);
+  });
+  child.on('error', (e) => { exited = true; log(`sing-box no arrancó: ${e.message}`); });
+  const exit = new Promise((r) => { child.once('exit', () => { exited = true; r(); }); child.once('error', r); });
   try {
     const last = Math.max(...ports.values());
     for (let i = 0; i < 75 && !exited && !(await tcpOpen('127.0.0.1', last, 300)); i++) {

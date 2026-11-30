@@ -10,6 +10,10 @@ const SS_METHODS = new Set([
   'rc4-md5', 'chacha20-ietf', 'xchacha20',
 ]);
 const VMESS_SECURITY = new Set(['auto', 'none', 'zero', 'aes-128-gcm', 'chacha20-poly1305']);
+const UTLS_FP = new Set(['chrome', 'firefox', 'edge', 'safari', '360', 'qq', 'ios', 'android', 'random', 'randomized']);
+const validPbk = (k) => typeof k === 'string' && /^[A-Za-z0-9_-]{43}$/.test(k)
+  && Buffer.from(k, 'base64url').length === 32 && Buffer.from(k, 'base64url').toString('base64url') === k;
+const validSid = (v) => /^([0-9a-fA-F]{2}){0,8}$/.test(v);
 const truthy = (v) => v === '1' || v === 'true' || v === true;
 const list = (v) => String(v).split(',').map((x) => x.trim()).filter(Boolean);
 
@@ -22,10 +26,10 @@ function tlsOf(s) {
   if (truthy(p.insecure) || truthy(p.allowInsecure)) tls.insecure = true;
   if (p.alpn) tls.alpn = list(p.alpn);
   if (s.tls === 'reality') {
-    if (!p.pbk) return null;
+    if (!validPbk(p.pbk) || !validSid(p.sid ?? '')) return null;
     tls.reality = { enabled: true, public_key: p.pbk, short_id: p.sid ?? '' };
-    tls.utls = { enabled: true, fingerprint: p.fp || 'chrome' };
-  } else if (p.fp && s.proto !== 'hysteria2') {
+    tls.utls = { enabled: true, fingerprint: UTLS_FP.has(p.fp) ? p.fp : 'chrome' };
+  } else if (UTLS_FP.has(p.fp) && s.proto !== 'hysteria2') {
     tls.utls = { enabled: true, fingerprint: p.fp };
   }
   return tls;

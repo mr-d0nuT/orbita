@@ -22,7 +22,7 @@ test('toOutbound devuelve el type correcto para cada línea de la fixture', () =
 test('reality: public_key, short_id, flow y huella uTLS', () => {
   const o = toOutbound(by('Reality-Test'), 'r');
   assert.equal(o.tls.reality.enabled, true);
-  assert.equal(o.tls.reality.public_key, 'PUBKEYEXAMPLE');
+  assert.equal(o.tls.reality.public_key, 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc');
   assert.equal(o.tls.reality.short_id, 'ab12');
   assert.equal(o.tls.server_name, 'www.microsoft.com');
   assert.equal(o.tls.utls.fingerprint, 'chrome');
@@ -109,4 +109,25 @@ test('bisectValid descarta solo al servidor malo', async () => {
   assert.ok(calls < 10);
   assert.deepEqual(await bisectValid([], check), []);
   assert.deepEqual(await bisectValid([a, c], check), [a, c]);
+});
+
+const KEY = Buffer.alloc(32, 9).toString('base64url');
+
+test('uTLS: huella fuera de la lista se descarta (reality cae a chrome, TLS normal sin utls)', () => {
+  const r = parseList(`vless://u1@example.com:443?security=reality&pbk=${KEY}&sid=ab&fp=unsafe`)[0];
+  assert.equal(toOutbound(r, 'r').tls.utls.fingerprint, 'chrome');
+  const t = parseList('vless://u1@example.com:443?security=tls&fp=unsafe')[0];
+  assert.equal(toOutbound(t, 't').tls.utls, undefined);
+  const ok = parseList('vless://u1@example.com:443?security=tls&fp=firefox')[0];
+  assert.equal(toOutbound(ok, 't').tls.utls.fingerprint, 'firefox');
+});
+
+test('reality: pbk debe ser base64url de 32 bytes y sid hexadecimal de hasta 16 caracteres', () => {
+  const mk = (q) => parseList(`vless://u1@example.com:443?security=reality&${q}`)[0];
+  assert.ok(toOutbound(mk(`pbk=${KEY}&sid=0123456789abcdef`), 'r'));
+  assert.ok(toOutbound(mk(`pbk=${KEY}`), 'r'));
+  assert.equal(toOutbound(mk('pbk=not+base64/illegal=='), 'r'), null);
+  assert.equal(toOutbound(mk('pbk=AAAA'), 'r'), null);
+  assert.equal(toOutbound(mk(`pbk=${KEY}&sid=xyz1`), 'r'), null);
+  assert.equal(toOutbound(mk(`pbk=${KEY}&sid=0123456789abcdef01`), 'r'), null);
 });
