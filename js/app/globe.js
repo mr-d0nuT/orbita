@@ -8,6 +8,8 @@
 //   g.zoomBy(1.6);   // the +/- buttons (1.6 and 1/1.6)
 //   g.destroy();
 //
+// Options: { debug: true } adds g._debug() (camera, drawn points, draw counter); test-only, never set it in the app.
+//
 // `el` is the globe area: it must have a size; the canvas fills it (el becomes position:relative if static).
 // Taps, drags, wheel, pinch and keys on `el` are handled here, except on real controls inside it
 // (button, a, input, ...). Overlay elements are the UI's concern.
@@ -29,7 +31,7 @@ import { geoOrthographic, geoPath } from '../../vendor/d3-geo/d3-geo.js';
 import { loadWorld, countryAt, buildLandMask } from './globe-data.js';
 import {
   D2R, ZMIN, ZMAX, clamp, clampZoom, vec, lonLat, angDeg, rotation, project, unproject,
-  hitTest, slerp, circleOn, solveAnchor, zoomToward,
+  hitTest, slerp, circleOn, solveAnchor, zoomToward, dragView,
 } from './globe-math.js';
 
 const TAU = Math.PI * 2;
@@ -37,6 +39,9 @@ const URL_110 = new URL('../../vendor/world-atlas/countries-110m.json', import.m
 const URL_50 = new URL('../../vendor/world-atlas/countries-50m.json', import.meta.url);
 const CONTROLS = 'button, a, input, label, summary, select, textarea';
 const STEPS = [2.0, 1.75, 1.5, 1.3, 1.05, 0.85, 0.68, 0.55, 0.45, 0.36, 0.3, 0.25];
+const GRATICULE = [];
+for (let lo = -180; lo < 180; lo += 20) { const pts = []; for (let la = -88; la <= 88; la += 4) pts.push(vec(lo, la)); GRATICULE.push(pts); }
+for (let la = -60; la <= 60; la += 20) { const pts = []; for (let lo = -180; lo <= 180; lo += 4) pts.push(vec(lo, la)); GRATICULE.push(pts); }
 const lerp = (a, b, k) => a + (b - a) * k;
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
@@ -60,7 +65,7 @@ function parseCol(c) {
 }
 const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
 
-export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, home = null } = {}) {
+export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, home = null, debug = false } = {}) {
   const rm = !!reducedMotion;
   const ac = new AbortController();
   const sig = { signal: ac.signal };
@@ -83,14 +88,15 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
   let points = [], byCC = new Map(), arc = { from: null, to: null }, pulseList = [];
 
   loadWorld(URL_110).then((w) => {
-    world = w; isLand = buildLandMask(w, 4); dotSets.clear(); dirty = true;
+    world = w; isLand = buildLandMask(w, 4); dotSets.clear(); invalidate();
   }).catch(() => { /* the globe still works without land: points, arc and grid */ });
 
   function load50() {
     loading50 = true;
     loadWorld(URL_50).then((w) => {
-      world50 = w; isLand = buildLandMask(w, 8); dotSets.clear(); dirty = true;
-    }).catch(() => { loading50 = false; });
+      if (destroyed) return;
+      world50 = w; isLand = buildLandMask(w, 8); dotSets.clear(); invalidate();
+    }).catch(() => { loading50 = false; retry50At = performance.now() + 60000; /* back off: no retry for 60 s */ });
   }
 
   function dotsFor(st) {
@@ -119,7 +125,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     };
     for (const k of ['accent', 'bg', 'ink', 'ink2', 'ink3']) COL[k + 'RGB'] = parseCol(COL[k]);
     COL.dark = COL.bgRGB[0] + COL.bgRGB[1] + COL.bgRGB[2] < 200;
-    dirty = true;
+    invalidate();
   }
 
   // ---------- view state ----------
@@ -127,7 +133,9 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
   const view = { lon: 0, lat: 20, tLon: 0, tLat: 20 };
   const ctl = { user: false, zoom: 1, tZoom: 1, vx: 0, drag: null, hover: null, press: null, anchor: null };
   let rot = rotation(0, 20);
-  let hits = [], dirty = true, sel0 = -1e9, last = performance.now(), raf = 0, destroyed = false;
+  let hits = [], dirty = true, sel0 = -1e9, raf = 0, destroyed = false, onscreen = true, drawCount = 0;
+  let retry50At = 0, lastPtrType = 'mouse';
+  function invalidate() { dirty = true; start(); }
   const homeCC = () => (home && CENTROIDS[home] ? home : arc.from && CENTROIDS[arc.from] ? arc.from : null);
   const vOf = (cc) => (cc && CENTROIDS[cc] ? vec(CENTROIDS[cc][1], CENTROIDS[cc][0]) : null);
 
@@ -139,7 +147,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     GC = { x: W / 2, y: H / 2 };
     R0 = clamp(Math.min(W / 2 - 14, H / 2 - 10), 40, 460);
     if (!ctl.user) aim(true);
-    dirty = true;
+    invalidate();
   }
 
   // Where the camera rests: the midpoint of "you" and the destination when close, else the destination;
@@ -154,10 +162,11 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     let tl = tgt[1]; while (tl - view.lon > 180) tl -= 360; while (tl - view.lon < -180) tl += 360;
     view.tLon = tl; view.tLat = clamp(tgt[0] - 6, -55, 65);
     if (jump || rm) { view.lon = view.tLon; view.lat = view.tLat; }
-    dirty = true;
+    invalidate();
   }
 
-  const geom = () => ({ cx: GC.x, cy: GC.y, R: RZ });
+  const GEO = { cx: 0, cy: 0, R: 0 };
+  const geom = () => { GEO.cx = GC.x; GEO.cy = GC.y; GEO.R = RZ; return GEO; };
   const P = (v, lift = 1) => project(v, rot, geom(), lift);
 
   function strokeSphere(pts, ctx) {
@@ -187,14 +196,18 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     ctx.globalAlpha = a * (COL.dark ? 0.2 : 0.17); ctx.lineWidth = 0.7; ctx.beginPath(); geoPathCtx(w.borders); ctx.stroke();
     ctx.globalAlpha = 1;
   }
-  const sway = (now) => (rm || ctl.user ? 0 : Math.sin(now / 7000) * 5);
+  const ambient = () => !rm && !destroyed && !!(arc.from && arc.to || pulseList.length);
+  const sway = (now) => (ambient() && !ctl.user ? Math.sin(now / 7000) * 5 : 0);
+  // true while something moves and needs full-rate frames (everything else idles at 0 fps or the 30 fps ambient cap)
+  const moving = (now) => !!ctl.drag || ctl.zoom !== ctl.tZoom || !!ctl.anchor || (!rm && Math.abs(ctl.vx) > 2e-4)
+    || Math.abs(view.tLon - view.lon) > 1e-3 || Math.abs(view.tLat - view.lat) > 1e-3 || (!rm && now - sel0 < 1200);
 
   function draw(now, dt) {
-    const ctx = gx;
+    const ctx = gx; drawCount++;
     ctl.zoom += (ctl.tZoom - ctl.zoom) * (rm ? 1 : 1 - Math.exp(-dt / 120));
     if (Math.abs(ctl.tZoom - ctl.zoom) < 1e-3) ctl.zoom = ctl.tZoom;
     RZ = R0 * ctl.zoom;
-    if (ctl.tZoom > 3 && !loading50) load50();
+    if (ctl.tZoom > 3 && !loading50 && !world50 && now >= retry50At) load50();
     if (!ctl.drag && Math.abs(ctl.vx) > 2e-4 && !rm) { view.lon += ctl.vx * dt; view.tLon = view.lon; ctl.vx *= Math.exp(-dt / 450); }
     if (!ctl.drag) { const k = rm ? 1 : 1 - Math.exp(-dt / 420); view.lon += (view.tLon - view.lon) * k; view.lat += (view.tLat - view.lat) * k; }
     if (ctl.anchor) { applyAnchor(ctl.anchor); if (ctl.zoom === ctl.tZoom) ctl.anchor = null; }
@@ -212,8 +225,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     ctx.beginPath(); ctx.arc(cx, cy, RZ, 0, TAU); ctx.fillStyle = g; ctx.fill();
     // graticule
     ctx.beginPath(); ctx.lineWidth = 1; ctx.strokeStyle = COL.grid;
-    for (let lo = -180; lo < 180; lo += 20) { const pts = []; for (let la = -88; la <= 88; la += 4) pts.push(vec(lo, la)); strokeSphere(pts, ctx); }
-    for (let la = -60; la <= 60; la += 20) { const pts = []; for (let lo = -180; lo <= 180; lo += 4) pts.push(vec(lo, la)); strokeSphere(pts, ctx); }
+    for (const pts of GRATICULE) strokeSphere(pts, ctx);
     ctx.stroke();
     // land dots
     if (isLand) {
@@ -246,7 +258,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
 
     // servers: every drawn point is hittable (current projected CSS px)
     hits = [];
-    const ms = clamp(RZ * 0.0095, 1.8, 3.4);
+    const ms = 2.6; // screen px, independent of zoom
     for (const s of points) {
       const p = P(s.v); if (p.z <= 0.05 || p.x < 0 || p.x > W || p.y < 0 || p.y > H) continue;
       hits.push({ cc: s.cc, x: p.x, y: p.y, z: p.z });
@@ -338,7 +350,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
       ctl.zoom = out.zoom; RZ = R0 * ctl.zoom; view.lon = view.tLon = out.lon; view.lat = view.tLat = out.lat; ctl.anchor = null;
       rot = rotation(view.lon, view.lat);
     }
-    dirty = true;
+    invalidate();
   }
 
   const ptrs = new Map(); let pinch = null, lastTap = null;
@@ -364,7 +376,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     if (h) return selectCC(h.cc);
     const v = unproject(p, rot, geom()); if (!v) return;
     const [lo, la] = lonLat(v);
-    const cc = world && countryAt(world, lo, la);
+    const w = world50 || world, cc = w && countryAt(w, lo, la);
     if (cc && byCC.has(cc)) return selectCC(cc);
     let best = null, bd = 7;
     for (const s of points) { const d = angDeg(v, s.v); if (d < bd) { bd = d; best = s.cc; } }
@@ -373,6 +385,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
 
   el.addEventListener('pointerdown', (e) => {
     if (e.target.closest(CONTROLS) || e.button > 0) return;
+    lastPtrType = e.pointerType;
     try { el.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 1) {
@@ -385,7 +398,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
       pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: ctl.tZoom, v: unproject(mid, rot, geom()) };
       if (ctl.drag) ctl.drag.moved = true; ctl.press = null;
     }
-    dirty = true;
+    invalidate();
   }, sig);
   el.addEventListener('pointermove', (e) => {
     if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -395,7 +408,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
       ctl.tZoom = ctl.zoom = clampZoom(pinch.z0 * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d0);
       RZ = R0 * ctl.zoom;
       if (pinch.v) { ctl.user = true; applyAnchor({ v: pinch.v, p: mid }); rot = rotation(view.lon, view.lat); }
-      dirty = true; return;
+      invalidate(); return;
     }
     const g = ctl.drag;
     if (g && ptrs.has(e.pointerId)) {
@@ -403,33 +416,41 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
       if (!g.moved && Math.hypot(dx, dy) > (g.touch ? 9 : 5)) { g.moved = true; ctl.press = null; ctl.user = true; el.style.cursor = 'grabbing'; }
       if (g.moved) {
         const k = 57.2958 / RZ, t = performance.now(), dtm = Math.max(8, t - g.lastT), vmax = 1.1 * k;
-        view.lon = g.lon0 - dx * k; view.lat = clamp(g.lat0 + dy * k, -60, 75); view.tLon = view.lon; view.tLat = view.lat;
-        ctl.vx = clamp(lerp(ctl.vx, -(e.clientX - g.lastX) * k / dtm, 0.6), -vmax, vmax); g.lastX = e.clientX; g.lastT = t; dirty = true;
+        const dv = dragView(g, dx, dy, RZ); view.lon = dv.lon; view.lat = dv.lat; view.tLon = view.lon; view.tLat = view.lat;
+        ctl.vx = clamp(lerp(ctl.vx, -(e.clientX - g.lastX) * k / dtm, 0.6), -vmax, vmax); g.lastX = e.clientX; g.lastT = t; invalidate();
       }
       return;
     }
     if (e.pointerType === 'mouse') {
       const onControl = e.target.closest(CONTROLS), p = local(e), h = onControl ? null : hitAt(p, 16);
-      if ((h && h.cc) !== (ctl.hover && ctl.hover.cc)) { ctl.hover = h; dirty = true; }
+      if ((h && h.cc) !== (ctl.hover && ctl.hover.cc)) { ctl.hover = h; invalidate(); }
       el.style.cursor = onControl ? '' : h ? 'pointer' : unproject(p, rot, geom()) ? 'grab' : '';
     }
   }, sig);
   function endPtr(e) {
     if (!ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId);
-    if (pinch) { if (ptrs.size < 2) pinch = null; if (ptrs.size === 0) { ctl.drag = null; el.style.cursor = ''; } dirty = true; return; }
+    if (pinch) {
+      if (ptrs.size < 2) pinch = null;
+      if (ptrs.size === 0) { ctl.drag = null; el.style.cursor = ''; }
+      else if (ptrs.size === 1) { // one finger left: continue dragging from where it is now, not from the old touch start
+        const [rp] = [...ptrs.values()];
+        ctl.drag = { x0: rp.x, y0: rp.y, lon0: view.lon, lat0: view.lat, moved: true, lastX: rp.x, lastT: performance.now(), touch: true };
+      }
+      ctl.press = null; invalidate(); return;
+    }
     const g = ctl.drag; ctl.drag = null; el.style.cursor = '';
     if (g && !g.moved && e.type === 'pointerup') {
       const p = local(e), t = performance.now();
       if (e.pointerType !== 'mouse' && lastTap && t - lastTap.t < 320 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30) { zoomTo(ctl.tZoom * 2, p); lastTap = null; }
       else { tapAt(p, e.pointerType); lastTap = { t, x: p.x, y: p.y }; }
     } else if (g && g.moved && performance.now() - g.lastT > 90) ctl.vx = 0;
-    ctl.press = null; dirty = true;
+    ctl.press = null; invalidate();
   }
   el.addEventListener('pointerup', endPtr, sig);
   el.addEventListener('pointercancel', endPtr, sig);
-  el.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && ctl.hover) { ctl.hover = null; el.style.cursor = ''; dirty = true; } }, sig);
-  el.addEventListener('dblclick', (e) => { if (e.target.closest(CONTROLS)) return; const p = local(e); if (unproject(p, rot, geom())) zoomTo(ctl.tZoom * 2, p); }, sig);
+  el.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && ctl.hover) { ctl.hover = null; el.style.cursor = ''; invalidate(); } }, sig);
+  el.addEventListener('dblclick', (e) => { if (e.target.closest(CONTROLS) || lastPtrType !== 'mouse') return; const p = local(e); if (unproject(p, rot, geom())) zoomTo(ctl.tZoom * 2, p); }, sig);
   el.addEventListener('wheel', (e) => {
     if (e.target.closest(CONTROLS)) return;
     e.preventDefault();
@@ -443,19 +464,31 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     else if (e.key === 'ArrowUp') { ctl.user = true; view.tLat = clamp(view.tLat - k, -60, 75); } else if (e.key === 'ArrowDown') { ctl.user = true; view.tLat = clamp(view.tLat + k, -60, 75); }
     else if (e.key === '+' || e.key === '=') zoomTo(ctl.tZoom * 1.6); else if (e.key === '-') zoomTo(ctl.tZoom / 1.6);
     else return;
-    e.preventDefault(); if (rm) { view.lon = view.tLon; view.lat = view.tLat; } dirty = true;
+    e.preventDefault(); if (rm) { view.lon = view.tLon; view.lat = view.tLat; } invalidate();
   }, sig);
 
   // ---------- loop, observers ----------
+  // Frames are scheduled only when needed: after a change (dirty), while something moves (full rate),
+  // or for ambient animation (arc light, pulses, sway) capped at ~30 fps. Idle = no rAF at all.
+  let lastDraw = 0;
   function frame() {
-    raf = 0; if (destroyed || document.hidden) return;
-    const now = performance.now(), dt = Math.min(64, now - last); last = now;
+    raf = 0; if (destroyed || document.hidden || !onscreen) return;
+    const now = performance.now();
     if (Math.min(2, window.devicePixelRatio || 1) !== DPR) layout();
-    if (!rm || dirty) { draw(now, dt); dirty = false; }
-    raf = requestAnimationFrame(frame);
+    const fast = dirty || moving(now), slow = ambient();
+    if (fast || (slow && now - lastDraw >= 32)) {
+      const dt = Math.min(64, now - (lastDraw || now - 16)); lastDraw = now; dirty = false;
+      draw(now, dt);
+    }
+    if (dirty || moving(performance.now()) || slow) raf = requestAnimationFrame(frame);
   }
-  const start = () => { if (!raf && !destroyed && !document.hidden) { last = performance.now(); raf = requestAnimationFrame(frame); } };
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else { dirty = true; start(); } }, sig);
+  function start() { if (!raf && !destroyed && !document.hidden && onscreen) raf = requestAnimationFrame(frame); }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(raf); raf = 0; } else { lastDraw = 0; invalidate(); } }, sig);
+  const io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((es) => {
+    onscreen = es[es.length - 1].isIntersecting;
+    if (onscreen) { lastDraw = 0; invalidate(); } else { cancelAnimationFrame(raf); raf = 0; }
+  }) : null;
+  if (io) io.observe(el);
   const ro = new ResizeObserver(() => layout()); ro.observe(el);
   const mo = new MutationObserver(readColors);
   for (const n of [root, document.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
@@ -465,7 +498,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
   const hc0 = CENTROIDS[home];
   if (hc0) { view.lon = view.tLon = hc0[1]; view.lat = view.tLat = clamp(hc0[0] - 6, -55, 65); }
   layout();
-  start();
+  invalidate();
 
   return {
     update(pts = [], a = {}, pulses = []) {
@@ -485,7 +518,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
       if (ctl.hover && !byCC.has(ctl.hover.cc)) ctl.hover = null;
       if (arc.to !== prevTo) sel0 = performance.now();
       if (arc.to !== prevTo || arc.from !== prevFrom) { if (!ctl.user) aim(!prevTo && !prevFrom); else if (arc.to) bringIntoView(arc.to); }
-      dirty = true;
+      invalidate();
     },
     center() {
       ctl.user = false; ctl.vx = 0; ctl.anchor = null; ctl.tZoom = 1; if (rm) ctl.zoom = 1;
@@ -494,16 +527,16 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     zoomBy(factor) { zoomTo(ctl.tZoom * factor); },
     destroy() {
       destroyed = true; cancelAnimationFrame(raf); raf = 0;
-      ac.abort(); ro.disconnect(); mo.disconnect();
+      ac.abort(); ro.disconnect(); mo.disconnect(); if (io) io.disconnect();
       cv.remove();
       el.style.position = prevPos; el.style.touchAction = prevTouch; el.style.userSelect = prevSel; el.style.webkitUserSelect = '';
       el.style.cursor = '';
       if (prevTab === null) el.removeAttribute('tabindex');
     },
-    // Test hook (not part of the UI contract): drawn, hittable points in viewport coordinates + camera + projection helpers.
-    _debug() {
+    // Test hook, only with { debug: true } (not part of the UI contract): drawn, hittable points in viewport coordinates + camera + projection helpers.
+    ...(debug ? { _debug() {
       const r = el.getBoundingClientRect();
-      return { points: hits.map((h) => ({ cc: h.cc, x: h.x + r.left, y: h.y + r.top, z: h.z })), zoom: ctl.zoom, tZoom: ctl.tZoom, R: RZ, R0, view: { ...view }, rect: r, project: (lon, lat) => { const q = P(vec(lon, lat)); return { x: q.x + r.left, y: q.y + r.top, z: q.z }; }, unproject: (x, y) => unproject({ x: x - r.left, y: y - r.top }, rot, geom()), hasWorld: !!world, has50: !!world50, ZMIN, ZMAX };
-    },
+      return { points: hits.map((h) => ({ cc: h.cc, x: h.x + r.left, y: h.y + r.top, z: h.z })), zoom: ctl.zoom, tZoom: ctl.tZoom, R: RZ, R0, view: { ...view }, rect: r, project: (lon, lat) => { const q = P(vec(lon, lat)); return { x: q.x + r.left, y: q.y + r.top, z: q.z }; }, unproject: (x, y) => unproject({ x: x - r.left, y: y - r.top }, rot, geom()), hasWorld: !!world, has50: !!world50, draws: drawCount, raf: !!raf, ZMIN, ZMAX };
+    } } : {}),
   };
 }

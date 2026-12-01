@@ -100,3 +100,9 @@ export function zoomToward(view, z0, z1, p, g) {
   const solved = v && solveAnchor(view, v, p, { cx: g.cx, cy: g.cy, R: g.R0 * zoom });
   return { zoom, lon: solved ? solved.lon : view.lon, lat: solved ? solved.lat : view.lat };
 }
+
+// View while dragging: `start` is { lon0, lat0 } captured when the drag was (re)seeded; dx, dy in px since then.
+export function dragView(start, dx, dy, R) {
+  const k = 57.2958 / R;
+  return { lon: start.lon0 - dx * k, lat: clamp(start.lat0 + dy * k, LAT_MIN, LAT_MAX) };
+}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ZMIN, ZMAX, clampZoom, vec, rotation, project, unproject, hitTest, zoomToward, angDeg, slerp, lonLat,
+  ZMIN, ZMAX, clampZoom, vec, rotation, project, unproject, hitTest, zoomToward, angDeg, slerp, lonLat, dragView,
 } from '../js/app/globe-math.js';
 
 const G = { cx: 300, cy: 200, R: 150 };
@@ -81,4 +81,13 @@ test('angDeg and slerp behave on the unit sphere', () => {
 test('lonLat inverts vec', () => {
   const [lon, lat] = lonLat(vec(-73.5, 42.25));
   near(lon, -73.5, 1e-9); near(lat, 42.25, 1e-9);
+});
+
+test('a drag re-seeded at the current view does not jump (pinch release)', () => {
+  const view = { lon: 40, lat: 20 };
+  const seeded = { lon0: view.lon, lat0: view.lat };
+  assert.deepEqual(dragView(seeded, 0, 0, 300), view);
+  const v1 = dragView(seeded, 30, -10, 300);
+  assert.ok(v1.lon < view.lon && v1.lat < view.lat);
+  assert.ok(dragView(seeded, 0, 1e6, 300).lat <= 75 && dragView(seeded, 0, -1e6, 300).lat >= -60);
 });
