@@ -5,6 +5,7 @@
 //   const g = mountGlobe(el, { reducedMotion, onSelect: (cc) => {}, home: 'ES' });
 //   g.update(points /* {cc, weight}[] */, { from: 'ES', to: 'DE' }, pulses /* cc[] */);
 //   g.center();      // back to `home`, zoom 1
+//   g.flourish();    // one-time «connected» effect along the current arc
 //   g.zoomBy(1.6);   // the +/- buttons (1.6 and 1/1.6)
 //   g.destroy();
 //
@@ -35,6 +36,7 @@ import {
 } from './globe-math.js';
 
 const TAU = Math.PI * 2;
+const FLO_MS = 2600;   // one-time «connected» flourish: light packet along the arc, then 3 ripples at the destination
 const URL_110 = new URL('../../vendor/world-atlas/countries-110m.json', import.meta.url);
 const URL_50 = new URL('../../vendor/world-atlas/countries-50m.json', import.meta.url);
 const CONTROLS = 'button, a, input, label, summary, select, textarea';
@@ -133,7 +135,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
   const view = { lon: 0, lat: 20, tLon: 0, tLat: 20 };
   const ctl = { user: false, zoom: 1, tZoom: 1, vx: 0, drag: null, hover: null, press: null, anchor: null };
   let rot = rotation(0, 20);
-  let hits = [], dirty = true, sel0 = -1e9, raf = 0, destroyed = false, onscreen = true, drawCount = 0;
+  let hits = [], dirty = true, sel0 = -1e9, flo0 = -1e9, raf = 0, destroyed = false, onscreen = true, drawCount = 0;
   let retry50At = 0, lastPtrType = 'mouse';
   function invalidate() { dirty = true; start(); }
   const homeCC = () => (home && CENTROIDS[home] ? home : arc.from && CENTROIDS[arc.from] ? arc.from : null);
@@ -200,7 +202,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
   const sway = (now) => (ambient() && !ctl.user ? Math.sin(now / 7000) * 5 : 0);
   // true while something moves and needs full-rate frames (everything else idles at 0 fps or the 30 fps ambient cap)
   const moving = (now) => !!ctl.drag || ctl.zoom !== ctl.tZoom || !!ctl.anchor || (!rm && Math.abs(ctl.vx) > 2e-4)
-    || Math.abs(view.tLon - view.lon) > 1e-3 || Math.abs(view.tLat - view.lat) > 1e-3 || (!rm && now - sel0 < 1200);
+    || Math.abs(view.tLon - view.lon) > 1e-3 || Math.abs(view.tLat - view.lat) > 1e-3 || (!rm && now - sel0 < 1200) || (!rm && now - flo0 < FLO_MS);
 
   function draw(now, dt) {
     const ctx = gx; drawCount++;
@@ -299,6 +301,26 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
             ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(hp.x, hp.y, drawing ? 13 : 10, 0, TAU); ctx.fill();
           }
         }
+      }
+    }
+    // one-time flourish after connecting: a packet of light runs the arc and bursts into 3 ripples at the destination
+    if (fv && tv && !rm && now - flo0 < FLO_MS) {
+      const age = now - flo0, N = 72, w = angDeg(fv, tv) * D2R, lift = 0.03 + 0.22 * w / Math.PI, RUN = 1300;
+      const at = (t) => P(slerp(fv, tv, t), 1 + lift * Math.sin(Math.PI * t));
+      if (age < RUN) {
+        const k = easeInOut(age / RUN);
+        for (let j = 10; j >= 0; j--) {
+          const q = at(Math.max(0, k - j * 0.012)); if (!(q.z > 0 || q.r2 > 1)) continue;
+          ctx.beginPath(); ctx.arc(q.x, q.y, (j === 0 ? 4.2 : 3.2) * (1 - j / 12), 0, TAU);
+          ctx.fillStyle = j === 0 ? '#FFFFFF' : rgba(COL.accentRGB, 0.6 * (1 - j / 11)); ctx.fill();
+        }
+        const hp = at(k);
+        if (hp.z > 0 || hp.r2 > 1) { const gl = ctx.createRadialGradient(hp.x, hp.y, 0, hp.x, hp.y, 16); gl.addColorStop(0, rgba(COL.accentRGB, 0.9)); gl.addColorStop(1, rgba(COL.accentRGB, 0)); ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(hp.x, hp.y, 16, 0, TAU); ctx.fill(); }
+      }
+      for (let i = 0; i < 3; i++) {
+        const a = (age - RUN - i * 180) / 900; if (a <= 0 || a >= 1) continue;
+        ctx.beginPath(); strokeSphere(circleOn(tv, (0.6 + 6.5 * easeOut(a)) * D2R / Math.pow(ctl.zoom, 0.85)), ctx);
+        ctx.strokeStyle = rgba(COL.accentRGB, (1 - a) * 0.85); ctx.lineWidth = 2 * (1 - a) + 0.6; ctx.stroke();
       }
     }
     // destination
@@ -520,6 +542,8 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
       if (arc.to !== prevTo || arc.from !== prevFrom) { if (!ctl.user) aim(!prevTo && !prevFrom); else if (arc.to) bringIntoView(arc.to); }
       invalidate();
     },
+    // «connected» flourish (no-op with reducedMotion): packet along the arc + ripples at the destination
+    flourish() { if (!rm) { flo0 = performance.now(); invalidate(); } },
     center() {
       ctl.user = false; ctl.vx = 0; ctl.anchor = null; ctl.tZoom = 1; if (rm) ctl.zoom = 1;
       aim(false, true);
