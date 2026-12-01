@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getExit } from '../js/app/status.js';
 import { detectPlatform } from '../js/app/platform.js';
-import { clipboardText, handoffPlan } from '../js/app/handoff.js';
+import { clipboardText, handoffPlan, clientsFor } from '../js/app/handoff.js';
 import { DNS_PROVIDERS, buildDnsProfile } from '../js/app/dns.js';
 
 const okText = (body) => async () => ({ ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) });
@@ -135,4 +135,44 @@ test('buildDnsProfile escapes XML', () => {
   const xml = buildDnsProfile('quad9', () => 'a&b<c>');
   assert.ok(xml.includes('a&amp;b&lt;c&gt;'));
   assert.ok(!xml.includes('a&b'));
+});
+
+test('handoffPlan copy-links is universal', () => {
+  const best = [view(0, 100)];
+  const p = handoffPlan({ os: 'other', standalone: false, action: 'copy-links', cc: 'DE', best });
+  assert.equal(p.primary.kind, 'clipboard');
+  assert.equal(p.primary.text, clipboardText(best, { cc: 'DE' }));
+  assert.equal(p.fallback.kind, 'show-text');
+  assert.equal(p.fallback.text, p.primary.text);
+  assert.equal(handoffPlan({ os: 'ios', standalone: true, action: 'vpn', client: 'copy', cc: 'DE', best }).fallback.openInSafari, true);
+  assert.equal(handoffPlan({ os: 'mac', action: 'vpn-sub', client: 'copy', cc: 'DE', subUrl: 'https://x.test/s' }).primary.text, 'https://x.test/s');
+});
+
+test('handoffPlan Karing and v2rayNG subscriptions', () => {
+  const subUrl = 'https://x.test/sub/DE.txt?a=1&b=2';
+  const k = handoffPlan({ os: 'ios', action: 'vpn-sub', client: 'karing', cc: 'DE', subUrl });
+  assert.equal(k.primary.kind, 'link');
+  assert.equal(k.primary.href, `karing://install-config?url=${encodeURIComponent(subUrl)}&name=${encodeURIComponent('Órbita · Alemania')}`);
+  assert.equal(k.fallback.text, subUrl);
+  const v = handoffPlan({ os: 'android', action: 'vpn-sub', client: 'v2rayng', cc: 'DE', subUrl });
+  assert.equal(v.primary.href, `v2rayng://install-sub?url=${encodeURIComponent(subUrl)}&name=${encodeURIComponent('Órbita · Alemania')}`);
+  assert.equal(v.install.href, 'https://play.google.com/store/apps/details?id=com.v2ray.ang');
+});
+
+test('handoffPlan clipboard for other clients, Hiddify unchanged, unknown client throws', () => {
+  const best = [view(0, 100)];
+  const k = handoffPlan({ os: 'android', action: 'vpn', client: 'karing', cc: 'DE', best });
+  assert.equal(k.primary.kind, 'clipboard+open');
+  assert.equal(k.primary.href, 'karing://');
+  assert.equal(k.primary.text, clipboardText(best, { cc: 'DE' }));
+  assert.equal(handoffPlan({ os: 'android', action: 'vpn', client: 'v2rayng', cc: 'DE', best }).primary.href, 'v2rayng://');
+  assert.equal(handoffPlan({ os: 'ios', action: 'vpn', cc: 'DE', best }).primary.href, 'hiddify://');
+  assert.throws(() => handoffPlan({ os: 'ios', action: 'vpn', client: 'nope', cc: 'DE', best }));
+});
+
+test('clientsFor lists what each platform can use', () => {
+  const ids = (os) => clientsFor(os).map((c) => c.id);
+  assert.deepEqual(ids('android'), ['hiddify', 'karing', 'v2rayng', 'copy']);
+  assert.deepEqual(ids('ios'), ['hiddify', 'karing', 'copy']);
+  assert.deepEqual(ids('other'), ['hiddify', 'copy']);
 });
