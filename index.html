@@ -15,8 +15,8 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Órbita">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="css/tokens.css?v=3">
-<link rel="stylesheet" href="css/app.css?v=3">
+<link rel="stylesheet" href="css/tokens.css?v=4">
+<link rel="stylesheet" href="css/app.css?v=4">
 </head>
 <body>
 
@@ -66,7 +66,7 @@
         <section class="circuit" aria-label="Circuito de la conexión">
           <div class="c-head"><span id="cTitle">Circuito previsto</span><span class="r" id="cRight">Automático</span></div>
           <div class="track">
-            <div class="node you"><span class="ball" id="nYouFlag"></span><b>Tú</b><small id="nYou"></small></div>
+            <button class="node you" id="nYouBtn" type="button" aria-label="Cambiar mi país"><span class="ball" id="nYouFlag"></span><b>Tú</b><small id="nYou"></small></button>
             <div class="wire"><i></i><i></i></div>
             <div class="node srv"><span class="ball" id="nSrvFlag"></span><b id="nSrvCity"></b><small id="nSrvMeta"></small></div>
             <div class="wire"><i></i><i></i></div>
@@ -168,7 +168,7 @@
   </div>
 </div>
 
-<script type="module" src="js/app/main.js?v=3"></script>
+<script type="module" src="js/app/main.js?v=4"></script>
 <!-- ===== dOnuT badge · mr_d0nuT ===== -->
 <script>
 /* Distintivo de autoría de mr_d0nuT: botón flotante con el dónut que abre

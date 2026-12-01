@@ -1,7 +1,7 @@
 // Selector de país: la píldora de abajo (chip) y la hoja con búsqueda, filtro «para vídeo» y orden.
 // Los nombres de país llegan de geo.js (no de las fuentes); aun así todo va con textContent.
 import { h, fill, icon } from './dom.js';
-import { countryName, flag } from '../../shared/geo.js';
+import { countryName, flag, CENTROIDS } from '../../shared/geo.js';
 import { plausibleMs, fmtMs } from '../../shared/latency.js';
 
 const norm = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -32,7 +32,17 @@ export function videoBadges(c, usable) {
 export function createPicker({ sheets, onSelect, onVideo }) {
   const $ = (id) => document.getElementById(id);
   const chip = $('chip'), list = $('list'), q = $('q'), fVideo = $('fVideo'), sortBtn = $('sort');
-  let model = null, sortIdx = 0, video = false;
+  let model = null, sortIdx = 0, video = false, homePick = null;
+  const head = { t: $('hP'), p: document.querySelector('#sheetPaises .sh-head p'), f: document.querySelector('#sheetPaises .filters') };
+  const T0 = { t: head.t.textContent, p: head.p.textContent };
+  sheets.onClose((id) => { if (id === 'sheetPaises' && homePick) setHomeMode(null); });
+  function setHomeMode(cb) {
+    homePick = cb;
+    head.t.textContent = cb ? 'Mi país' : T0.t;
+    head.p.textContent = cb ? 'El país desde el que te conectas (donde estás ahora)' : T0.p;
+    head.f.hidden = Boolean(cb);
+    q.value = '';
+  }
 
   chip.addEventListener('click', () => { sheets.open('sheetPaises'); renderList(); });
   q.addEventListener('input', renderList);
@@ -66,8 +76,17 @@ export function createPicker({ sheets, onSelect, onVideo }) {
       icon('M4 10.5l4 4 8-9', { size: 20, stroke: 1.8, cls: 'tick' })));
   }
 
+  function renderHomeList() {
+    const text = norm(q.value.trim());
+    const rows = Object.keys(CENTROIDS).map((cc) => ({ cc, name: countryName(cc) }))
+      .filter((c) => !text || norm(c.name).includes(text) || c.cc.toLowerCase() === text).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    fill(list, rows.map((c) => h('li', {}, h('button', { class: 'row', type: 'button', 'aria-pressed': model.home === c.cc, 'data-cc': c.cc, onclick: () => { const cb = homePick; cb(c.cc); sheets.close(); } },
+      h('span', { class: 'flag-ball' }, flag(c.cc)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, c.name)), icon('M4 10.5l4 4 8-9', { size: 20, stroke: 1.8, cls: 'tick' })))));
+  }
+
   function renderList() {
     if (!model || sheets.current !== 'sheetPaises') return;
+    if (homePick) return renderHomeList();
     const text = norm(q.value.trim());
     let rows = model.countries.filter((c) => c.responding > 0 || c.vias?.vpn > 0 || c.vias?.vpngate > 0 || c.vias?.tor > 0);
     if (text) rows = rows.filter((c) => norm(countryName(c.cc)).includes(text) || c.cc.toLowerCase() === text);
@@ -89,5 +108,7 @@ export function createPicker({ sheets, onSelect, onVideo }) {
   return {
     render(m) { model = m; renderChip(); renderList(); },
     refreshList: renderList,
+    // «Mi país»: elegir a mano el país real (gana a la detección automática)
+    openHome(cb) { setHomeMode(cb); sheets.open('sheetPaises'); renderList(); },
   };
 }

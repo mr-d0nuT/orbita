@@ -6,7 +6,7 @@ import { getExit } from './status.js';
 import { detectPlatform } from './platform.js';
 import { handoffPlan, CLIENTS, isClient, clientsFor } from './handoff.js';
 import { safeUrl, waitLeft, openLink } from './deliver.js';
-import { homeUpdate } from './home.js';
+import { homeUpdate, TRAVEL_GAP_MS } from './home.js';
 import { nextRung } from '../shared/score.js';
 import { countryName, flag, CENTROIDS } from '../shared/geo.js';
 import { fmtMs, plausibleMs } from '../shared/latency.js';
@@ -40,10 +40,12 @@ const platform = detectPlatform({
 });
 const guessHome = () => { const m = /[-_]([A-Za-z]{2})\b/.exec(navigator.language || ''); const cc = m ? m[1].toUpperCase() : 'ES'; return CENTROIDS[cc] ? cc : 'ES'; };   // solo hasta conocer la salida real
 const censorSaved = () => { const v = store.get('orbita.censor'); return v === '1' ? true : v === '0' ? false : null; };
+function jget(k) { try { return JSON.parse(store.get(k) || 'null'); } catch { return null; } }
 const S = {
   eng: null,                                   // último EngineState
   home: store.get('orbita.home') || guessHome(), // país real del usuario («TÚ»)
-  homeKnown: Boolean(store.get('orbita.home')),
+  homeKnown: Boolean(store.get('orbita.home')), homeManual: store.get('orbita.homeManual') === '1',
+  homeCandidate: jget('orbita.homeCandidate'), handoffs: jget('orbita.lastHandoff') || {},
   on: false, onCC: null, busy: false,          // conectado, país de salida, secuencia en marcha
   pending: false, pendingOff: false,           // esperando a la otra app (conectar / desconectar)
   attempt: null,                               // { cc, fps } de la última entrega
@@ -53,7 +55,8 @@ const S = {
   flowMsg: null, verifiedAt: null, verifying: false, lastGlobeKey: '',
 };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const lat = () => ({ userLoc: CENTROIDS[S.home] || null, userCC: S.home });   // suelo físico de latencia
+// suelo físico de latencia; sin casa conocida, el suelo prudente de ubicación desconocida (no el país supuesto por el idioma)
+const lat = () => (S.homeKnown ? { userLoc: CENTROIDS[S.home] || null, userCC: S.home } : { userLoc: null, userCC: null });
 const effCC = () => (S.eng ? (S.eng.selected === 'AUTO' ? S.eng.autoPick : S.eng.selected) : null);
 const clientOk = (id) => clientsFor(platform.os).some((c) => c.id === id);
 if (!clientOk(S.client)) S.client = 'hiddify';
@@ -92,6 +95,7 @@ const picker = createPicker({
   onSelect: (cc) => select(cc, 'lista'),
   onVideo: (on) => { S.video = on; send({ type: 'video', on }); },
 });
+$('#nYouBtn').addEventListener('click', () => picker.openHome((cc) => { setHome(cc, { manual: true }); schedule(); notice.toast(`Tu país: ${flag(cc)} ${countryName(cc)}`); }));
 const brain = createBrain({ body: $('#brainBody') });
 const onboarding = createOnboarding({ sheets, platform, getClient: () => S.client, setClient: (c) => { S.client = c; store.set('orbita.client', c); } });
 const flowSheet = createFlowSheet({ sheets });
@@ -175,7 +179,7 @@ function render() {
 
   picker.render({
     countries: e?.countries || [], selected: e?.selected || 'AUTO', autoPick: e?.autoPick || null, eff,
-    robotUsable, connected: S.on && eff === S.onCC, loading, lat: lat(),
+    robotUsable, connected: S.on && eff === S.onCC, loading, lat: lat(), home: S.home,
   });
   circuit.render({
     on: S.on, rightText: S.on ? `vía ${CLIENTS[S.client].name}` : (e?.selected === 'AUTO' || !e ? 'Automático' : 'Elegido por ti'),
@@ -252,6 +256,7 @@ async function handoff() {
   const best = e.best;
   const cl = CLIENTS[S.client];
   const plan = handoffPlan({ os: platform.os, standalone: platform.standalone, action: 'vpn', cc: eff, subUrl: safeUrl(e.subUrl), best, client: S.client, floor: lat() });
+  S.handoffs[eff] = Date.now(); store.set('orbita.lastHandoff', JSON.stringify(S.handoffs));
   S.pending = true; S.attempt = { cc: eff, fps: best.map((v) => v.fp).filter(Boolean) };
   toggle.pending(true);
   S.flowMsg = { parts: [{ t: `Copiando los ${best.length} mejores…` }], sub: `Servidores de ${countryName(eff)} probados desde tu conexión` };
@@ -295,7 +300,9 @@ $('#subAct').addEventListener('click', () => {
 // Volver a la app (o «Comprobar ahora»): ¿por qué país sale la conexión de verdad?
 async function verify(manual) {
   if (S.verifying || S.busy) return;
-  if (!manual && !S.pending && !S.on && !S.pendingOff && S.homeKnown) return;
+  const quiet = !S.pending && !S.on && !S.pendingOff;
+  if (!manual && quiet && S.homeKnown && Date.now() - (S.lastIdleCheck || 0) < TRAVEL_GAP_MS) return;   // en reposo, a lo sumo cada 10 min
+  if (quiet) S.lastIdleCheck = Date.now();
   S.verifying = true;
   if (S.pending) { S.flowMsg = { parts: [{ t: '¿Por qué país sales?' }], sub: 'Comprobando tu IP de salida…' }; render(); }
   const x = await getExit({ fetchFn: (...a) => fetch(...a) });
@@ -303,10 +310,10 @@ async function verify(manual) {
   const eff = effCC();
   if (x) S.verifiedAt = Date.now();
 
-  // primera vez: el país de salida sin conectar es el de casa; después, si cambia sin ser el elegido, se supone que has viajado
-  // «casa»: primera salida sin WARP; después, si cambia sin ser el país elegido, se supone que has viajado
-  const nh = homeUpdate({ homeKnown: S.homeKnown, home: S.home, exit: x, eff, idle: !S.pending && !S.on && !S.pendingOff });
-  if (nh) setHome(nh);
+  const r = homeUpdate({ homeKnown: S.homeKnown, home: S.home, manual: S.homeManual, candidate: S.homeCandidate }, x,
+    { eff, idle: quiet && !S.pending && !S.on && !S.pendingOff, handoffs: S.handoffs, now: Date.now() });
+  S.homeCandidate = r.candidate; store.set('orbita.homeCandidate', JSON.stringify(r.candidate));
+  if (r.home) { const first = !S.homeKnown; setHome(r.home); if (first && store.get('orbita.homeHint') !== '1') { store.set('orbita.homeHint', '1'); notice.toast(`¿No estás en ${countryName(r.home)}? Toca «Tú» para cambiarlo`); } }
   if (x && !S.pending && !S.on && !S.pendingOff && !S.exitSeen) { S.exitSeen = true; S.initialExit = x; reconcileInitial(); }
 
   if (S.pending) {
@@ -343,9 +350,10 @@ async function verify(manual) {
   schedule();
 }
 
-function setHome(cc) {
+function setHome(cc, { manual = false } = {}) {
   if (!CENTROIDS[cc]) return;
   S.home = cc; S.homeKnown = true; store.set('orbita.home', cc);
+  if (manual) { S.homeManual = true; store.set('orbita.homeManual', '1'); S.homeCandidate = null; store.set('orbita.homeCandidate', 'null'); }
   send({ type: 'exit', cc, loc: CENTROIDS[cc] });
   S.lastGlobeKey = '';
 }
