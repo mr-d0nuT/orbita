@@ -5,13 +5,14 @@ import { h, fill } from './dom.js';
 import { W } from '../../shared/score.js';
 import { protocolWeight } from '../../shared/censor.js';
 import { countryName, flag } from '../../shared/geo.js';
+import { plausibleMs } from '../../shared/latency.js';
 import { ago, clock, mmss, fmtInt } from './format.js';
 
 const EVERY = 5 * 60e3;
 const RUNGS = ['Mejores servidores del país', 'Otro lote del mismo país', 'Protocolos anticensura', 'VPN Gate', 'Tor con Snowflake'];
 
 // Qué aporta cada factor a la puntuación de un servidor (mismos pesos que score.js).
-export function factors(s, { now, censor }) {
+export function factors(s, { now, censor, lat = null }) {
   const out = [];
   const ver = (s.local?.verified || []).filter((v) => v && now - v.t <= W.VERIFIED_WINDOW);
   const okN = ver.filter((v) => v.ok && v.cc === s.cc).length;
@@ -25,10 +26,10 @@ export function factors(s, { now, censor }) {
       : { text: 'El robot lo ve caído', pts: W.OPINION_BAD, max: W.OPINION_OK + W.OPINION_RATE });
   }
   const probes = [...(s.local?.probes || [])].sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0));
-  const hit = probes.find((p) => Number.isFinite(p.ms));
+  const hit = probes.find((p) => plausibleMs(p.ms, lat, s.cc) != null);
   if (hit) out.push({ text: `${Math.round(hit.ms)} ms medidos desde tu conexión`, pts: W.LATENCY * (1 - Math.min(Math.max(hit.ms, 0), W.LATENCY_CAP_MS) / W.LATENCY_CAP_MS), max: W.LATENCY });
   if (probes.length >= W.STABILITY_MIN_PROBES) {
-    const up = probes.filter((p) => Number.isFinite(p.ms)).length;
+    const up = probes.filter((p) => plausibleMs(p.ms, lat, s.cc) != null).length;
     out.push({ text: `Responde ${up} de ${probes.length} veces en tu memoria`, pts: W.STABILITY * (up / probes.length), max: W.STABILITY });
   }
   const pw = W.PROTOCOL_SCALE * protocolWeight(s, censor);
@@ -66,12 +67,12 @@ export function createBrain({ body }) {
     h('p', { class: 'fine', id: 'fine' }));
   const $ = (id) => root.querySelector('#' + id);
 
-  function why(state, eff, now) {
+  function why(state, eff, now, ctx) {
     const box = $('why');
     const s = state.best?.[0];
     if (!eff || !s) { fill(box, h('p', { class: 'empty' }, 'Todavía no hay servidores del país elegido.')); $('whyR').textContent = ''; return; }
     $('whyR').textContent = state.autoPick === eff && state.selected === 'AUTO' ? 'elegido en Automático' : 'elegido por ti';
-    const fs = factors(s, { now, censor: state.censor });
+    const fs = factors(s, { now, censor: state.censor, lat: ctx.lat });
     fill(box, h('div', { class: 'why' },
       h('div', { class: 'why-h' },
         h('span', { class: 'flag-ball' }, flag(eff)),
@@ -97,9 +98,9 @@ export function createBrain({ body }) {
     }) : h('p', { class: 'empty' }, 'Aún sin respuesta de las fuentes.'));
   }
 
-  function log(state) {
+  function log(state, ctx) {
     const rows = [];
-    for (const s of state.best || []) for (const p of s.local?.probes || []) rows.push({ t: Number(p.t) || 0, host: `${s.host}:${s.port}`, ms: p.ms });
+    for (const s of state.best || []) for (const p of s.local?.probes || []) rows.push({ t: Number(p.t) || 0, host: `${s.host}:${s.port}`, ms: plausibleMs(p.ms, ctx.lat, s.cc) });
     rows.sort((a, b) => b.t - a.t);
     $('logR').textContent = state.brain.lastProbeAt ? clock(state.brain.lastProbeAt) : '';
     fill($('log'), rows.length ? rows.slice(0, 9).map((r) => h('div', {}, h('span', { class: 't' }, r.t ? clock(r.t) : '—'), h('span', { class: 's' }, r.host),
@@ -134,7 +135,7 @@ export function createBrain({ body }) {
       last = { state, ctx };
       const now = Date.now(), b = state.brain;
       $('sKnown').textContent = fmtInt(b.known); $('sTested').textContent = fmtInt(b.probed); $('sOk').textContent = fmtInt(b.responding);
-      why(state, ctx.eff, now); sources(state, now); log(state); ladder(state, ctx.eff, ctx.triedBatches); fine(state, now, ctx.censorChoice);
+      why(state, ctx.eff, now, ctx); sources(state, now); log(state, ctx); ladder(state, ctx.eff, ctx.triedBatches); fine(state, now, ctx.censorChoice);
     },
     setOpen(open) { clearInterval(timer); if (open) timer = setInterval(tick, 1000); },
   };

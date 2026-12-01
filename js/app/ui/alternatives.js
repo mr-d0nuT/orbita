@@ -24,11 +24,11 @@ export function createAlternatives({ sheets, body, getClient, setClient }) {
 
   function render(m) {
     model = m;
-    const { platform: p, eff, best, subUrl, vpngate, tor } = m;
+    const { platform: p, eff, best, subUrl, vpngate, tor, lat } = m;
     const ccName = eff ? countryName(eff) : '';
     const cur = getClient();
     const safeSub = safeUrl(subUrl);
-    const plan = (action, extra = {}) => handoffPlan({ os: p.os, standalone: p.standalone, action, cc: eff, subUrl: safeSub, best, client: cur, ...extra });
+    const plan = (action, extra = {}) => handoffPlan({ os: p.os, standalone: p.standalone, action, cc: eff, subUrl: safeSub, best, client: cur, floor: lat, ...extra });
     const cards = [];
 
     cards.push(h('p', { class: 'lead' }, eff ? `Para ${flag(eff)} ${ccName}. Elige tu app y usa la vía que mejor te vaya.` : 'Elige un país primero para ver las vías disponibles.'));
@@ -36,7 +36,7 @@ export function createAlternatives({ sheets, body, getClient, setClient }) {
       h('button', { type: 'button', role: 'radio', 'aria-checked': String(c.id === cur), class: c.id === cur ? 'on' : '', onclick: () => { setClient(c.id); render(model); } }, c.name))));
 
     if (eff && best?.length) {
-      cards.push(card('alt-copy', 'Copiar enlaces', 'Universal: pégalos en cualquier app compatible', () => planView(handoffPlan({ os: p.os, standalone: p.standalone, action: 'copy-links', cc: eff, best, client: 'copy' })), { open: openId === 'alt-copy' }));
+      cards.push(card('alt-copy', 'Copiar enlaces', 'Universal: pégalos en cualquier app compatible', () => planView(handoffPlan({ os: p.os, standalone: p.standalone, action: 'copy-links', cc: eff, best, client: 'copy', floor: lat })), { open: openId === 'alt-copy' }));
       if (cur !== 'copy') cards.push(card('alt-client', `Abrir en ${CLIENTS[cur].name}`, 'Copia los 10 mejores y abre la app', () => planView(plan('vpn')), { open: openId === 'alt-client' }));
     }
     if (eff && safeSub) {

@@ -12,7 +12,8 @@ export const BLOCKED_PORTS = new Set([
 // Un error en < 3 ms no es una medición: el navegador lo rechazó en local o no hay red.
 const MIN_MEASURABLE_MS = 3;
 
-export async function probeServer(s, { fetchFn, now = Date.now, timeoutMs = 4000 } = {}) {
+// floorMs: número o (servidor) => número. Una respuesta por debajo es un reinicio local, no un servidor: 'blocked'.
+export async function probeServer(s, { fetchFn, now = Date.now, timeoutMs = 4000, floorMs = 0 } = {}) {
   if (!(s.tls === 'tls' || s.tls === 'reality') || BLOCKED_PORTS.has(s.port)) return { status: 'skip', ms: null };
   const ctl = new AbortController();
   const start = now();
@@ -28,7 +29,9 @@ export async function probeServer(s, { fetchFn, now = Date.now, timeoutMs = 4000
   clearTimeout(timer);
   if (outcome === 'timeout') return { status: 'timeout', ms: null };
   const ms = now() - start;
-  return ms < MIN_MEASURABLE_MS ? { status: 'skip', ms: null } : { status: 'ok', ms };
+  if (ms < MIN_MEASURABLE_MS) return { status: 'skip', ms: null };
+  const floor = typeof floorMs === 'function' ? floorMs(s) : floorMs;
+  return ms < floor ? { status: 'blocked', ms: null } : { status: 'ok', ms };
 }
 
 // stop(): se consulta antes de cada servidor; true = no empezar más.

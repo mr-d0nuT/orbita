@@ -176,3 +176,20 @@ test('clientsFor lists what each platform can use', () => {
   assert.deepEqual(ids('ios'), ['hiddify', 'karing', 'copy']);
   assert.deepEqual(ids('other'), ['hiddify', 'copy']);
 });
+
+test('Android Hiddify subscription URL is encoded inside the intent (no injection)', () => {
+  const evil = 'https://x.test/Countries/a#Intent;S.browser_fallback_url=https://evil.test;end';
+  const h = handoffPlan({ os: 'android', action: 'vpn-sub', cc: 'DE', subUrl: evil }).primary.href;
+  assert.ok(h.startsWith('intent://import/https%3A%2F%2Fx.test'));
+  assert.equal(h.split('#Intent;').length, 2);
+  assert.ok(!h.includes('evil.test;end') && !h.includes('https://evil'));
+  assert.equal(h.split(';end').length, 2);
+});
+
+test('clipboardText leaves out latencies below the physics floor', () => {
+  const best = [view(0, 7, { cc: 'NO' }), view(1, 52, { cc: 'NO' })];
+  const floor = { userLoc: [40.46, -3.75], userCC: 'ES' };
+  const t = clipboardText(best, { cc: 'NO', floor }).split('\n');
+  assert.equal(decodeURIComponent(t[1].split('#')[1]), 'Órbita 🇳🇴 Noruega · trojan');
+  assert.equal(decodeURIComponent(t[2].split('#')[1]), 'Órbita 🇳🇴 Noruega · trojan · 52 ms');
+});

@@ -247,3 +247,19 @@ test('a select during a slow fetch loads the new country right away', async () =
   assert.equal(last().selected, 'DE');
   assert.equal(last().best.length, 6);
 });
+
+test('probes faster than the physics floor are blocked: not responding, no bestMs', async () => {
+  // fake clock: probes "answer" in 88 ms (deterministic). From New Zealand (RTT floor > 100 ms) that is impossible for Germany/France;
+  // with no location (floor 5 ms) it is a normal measurement.
+  const far = setup(await makeWeb({ withOpinion: false }));
+  await far.engine.handle({ type: 'exit', cc: 'NZ', loc: [-40.9, 174.9] });
+  await far.engine.handle({ type: 'init' });
+  const near = setup(await makeWeb({ withOpinion: false }));
+  await near.engine.handle({ type: 'init' });
+  for (const cc of ['DE', 'FR']) {
+    const c = far.last().countries.find((x) => x.cc === cc), n = near.last().countries.find((x) => x.cc === cc);
+    assert.ok(n.responding > 0 && n.bestMs <= 88, `near ${cc}`);
+    assert.ok(c.responding < n.responding, `far ${cc} responds less`);
+    assert.ok(c.bestMs === null || c.bestMs >= 100, `far ${cc} bestMs ${c.bestMs} is above the floor`);
+  }
+});

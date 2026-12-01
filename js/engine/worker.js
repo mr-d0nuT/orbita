@@ -11,6 +11,7 @@ import { scoreServer, summarizeCountry, pickAuto, opinionUsable } from '../share
 import { detectCensorship } from '../shared/censor.js';
 import { loadSources } from './sources.js';
 import { probeMany, BLOCKED_PORTS } from './probe.js';
+import { minPlausibleMs } from '../shared/latency.js';
 import { openMemory, createMemoryStore } from './memory.js';
 
 const MIN = 60e3;
@@ -300,9 +301,9 @@ export function createEngine({
     phase = fresh ? 'probing' : 'cache';
     emit();
     const writes = [];
-    await probeMany(queue, { concurrency: 8, fetchFn, now, timeoutMs: probeTimeoutMs, stop: () => interrupt }, (s, r) => {
+    await probeMany(queue, { concurrency: 8, fetchFn, now, timeoutMs: probeTimeoutMs, stop: () => interrupt, floorMs: (s) => minPlausibleMs({ userLoc, userCC }, s.cc) }, (s, r) => {
       if (r.status === 'skip') return;
-      probeWindow.push(r.status === 'timeout');
+      probeWindow.push(r.status === 'timeout' || r.status === 'blocked');   // un reinicio ultrarrápido también cuenta como señal de censura
       if (probeWindow.length > PROBE_WINDOW) probeWindow.shift();
       const rec = { t: now(), ms: r.status === 'ok' ? r.ms : null };
       s.local.probes.push(rec);

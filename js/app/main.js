@@ -8,12 +8,13 @@ import { handoffPlan, CLIENTS, isClient, clientsFor } from './handoff.js';
 import { safeUrl, waitLeft, openLink } from './deliver.js';
 import { nextRung } from '../shared/score.js';
 import { countryName, flag, CENTROIDS } from '../shared/geo.js';
+import { fmtMs, plausibleMs } from '../shared/latency.js';
 import { $, store } from './ui/dom.js';
 import { createSheets } from './ui/sheets.js';
 import { createNotice } from './ui/notice.js';
 import { createStatus } from './ui/status.js';
 import { createCircuit } from './ui/circuit.js';
-import { createPicker } from './ui/picker.js';
+import { createPicker, respText } from './ui/picker.js';
 import { createBrain } from './ui/brain.js';
 import { createToggle } from './ui/toggle.js';
 import { createOnboarding } from './ui/onboarding.js';
@@ -36,7 +37,8 @@ const platform = detectPlatform({
   ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints || 0,
   standalone: Boolean(navigator.standalone) || matchMedia('(display-mode: standalone)').matches,
 });
-const guessHome = () => { const m = /[-_]([A-Za-z]{2})\b/.exec(navigator.language || ''); const cc = m ? m[1].toUpperCase() : 'ES'; return CENTROIDS[cc] ? cc : 'ES'; };
+const langRegion = () => { const m = /[-_]([A-Za-z]{2})\b/.exec(navigator.language || ''); const cc = m ? m[1].toUpperCase() : null; return cc && CENTROIDS[cc] ? cc : null; };
+const guessHome = () => langRegion() || 'ES';
 const censorSaved = () => { const v = store.get('orbita.censor'); return v === '1' ? true : v === '0' ? false : null; };
 const S = {
   eng: null,                                   // último EngineState
@@ -51,6 +53,7 @@ const S = {
   flowMsg: null, verifiedAt: null, verifying: false, lastGlobeKey: '',
 };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const lat = () => ({ userLoc: CENTROIDS[S.home] || null, userCC: S.home });   // suelo físico de latencia
 const effCC = () => (S.eng ? (S.eng.selected === 'AUTO' ? S.eng.autoPick : S.eng.selected) : null);
 const clientOk = (id) => clientsFor(platform.os).some((c) => c.id === id);
 if (!clientOk(S.client)) S.client = 'hiddify';
@@ -115,7 +118,7 @@ function openOtras(id) {
   alternatives.render(otrasModel());
   alternatives.open(id);
 }
-const otrasModel = () => ({ platform, eff: effCC(), best: S.eng?.best || [], subUrl: S.eng?.subUrl || null, vpngate: S.eng?.vpngate || [], tor: S.eng?.tor || {} });
+const otrasModel = () => ({ platform, eff: effCC(), best: S.eng?.best || [], subUrl: S.eng?.subUrl || null, vpngate: S.eng?.vpngate || [], tor: S.eng?.tor || {}, lat: lat() });
 
 $('#openCerebro').addEventListener('click', () => { brain.render(...brainArgs()); sheets.open('sheetCerebro'); brain.setOpen(true); });
 $('#openMas').addEventListener('click', () => { menu.render(); sheets.open('sheetMas'); });
@@ -123,7 +126,7 @@ sheets.onClose((id) => { if (id === 'sheetCerebro') brain.setOpen(false); });
 function brainArgs() {
   const st = S.eng || { brain: { sources: [], known: 0, probed: 0, responding: 0 }, best: [], countries: [], vpngate: [], tor: {}, censor: false };
   const eff = effCC();
-  return [st, { eff, triedBatches: S.tried[eff] || 0, censorChoice: S.censorChoice }];
+  return [st, { lat: lat(), eff, triedBatches: S.tried[eff] || 0, censorChoice: S.censorChoice }];
 }
 
 // ---------- globo (después del primer pintado) ----------
@@ -132,7 +135,8 @@ async function mountGlobeNow() {
   try {
     globeMod = globeMod || await import('./globe.js');
     globe?.destroy();
-    globe = globeMod.mountGlobe($('#globeArea'), {
+    globe = globeMod.mountGlobe($('#globeLayer'), {
+      centerOn: $('#globeArea'),
       reducedMotion: reduced(), home: S.home,
       onSelect: (cc) => select(cc, 'mapa'),
     });
@@ -171,12 +175,12 @@ function render() {
 
   picker.render({
     countries: e?.countries || [], selected: e?.selected || 'AUTO', autoPick: e?.autoPick || null, eff,
-    robotUsable, connected: S.on && eff === S.onCC, loading,
+    robotUsable, connected: S.on && eff === S.onCC, loading, lat: lat(),
   });
   circuit.render({
     on: S.on, rightText: S.on ? `vía ${CLIENTS[S.client].name}` : (e?.selected === 'AUTO' || !e ? 'Automático' : 'Elegido por ti'),
     homeFlag: flag(S.home), homeName: countryName(S.home),
-    srvFlag: shown ? flag(shown) : '', srvName: shown ? countryName(shown) : '', proto: best0?.proto || '', ms: cview?.bestMs ?? null,
+    srvFlag: shown ? flag(shown) : '', srvName: shown ? countryName(shown) : '', proto: best0?.proto || '', msText: shown ? fmtMs(cview?.bestMs, lat(), shown) : '—',
   });
   $('#orbFlag').textContent = shown ? flag(shown) : '';
   const orb = $('#orb');
@@ -219,7 +223,7 @@ function select(cc, from) {
   const eff = effCC();
   if (from === 'mapa' && eff) {
     const c = S.eng?.countries.find((x) => x.cc === eff);
-    notice.toast(`${flag(eff)} ${countryName(eff)}${c ? ` · ${c.responding} responden${c.bestMs != null ? ` · ${Math.round(c.bestMs)} ms` : ''}` : ''}`);
+    notice.toast(`${flag(eff)} ${countryName(eff)}${c ? ` · ${respText(c.responding)}${plausibleMs(c.bestMs, lat(), eff) != null ? ` · ${fmtMs(c.bestMs, lat(), eff)}` : ''}` : ''}`);
   }
   if (S.pending && eff !== prev) cancelPending(true);
   schedule();
@@ -247,7 +251,7 @@ async function handoff() {
   if (!e || !eff || !e.best.length) { notice.toast('Aún no hay servidores listos.'); return; }
   const best = e.best;
   const cl = CLIENTS[S.client];
-  const plan = handoffPlan({ os: platform.os, standalone: platform.standalone, action: 'vpn', cc: eff, subUrl: safeUrl(e.subUrl), best, client: S.client });
+  const plan = handoffPlan({ os: platform.os, standalone: platform.standalone, action: 'vpn', cc: eff, subUrl: safeUrl(e.subUrl), best, client: S.client, floor: lat() });
   S.pending = true; S.attempt = { cc: eff, fps: best.map((v) => v.fp).filter(Boolean) };
   toggle.pending(true);
   S.flowMsg = { parts: [{ t: `Copiando los ${best.length} mejores…` }], sub: `Servidores de ${countryName(eff)} probados desde tu conexión` };
@@ -300,8 +304,10 @@ async function verify(manual) {
   if (x) S.verifiedAt = Date.now();
 
   // primera vez: el país de salida sin conectar es el de casa; después, si cambia sin ser el elegido, se supone que has viajado
-  if (x && !S.homeKnown && !S.pending && !S.on) setHome(x.cc);
-  else if (x && eff && !S.pending && !S.on && !S.pendingOff && !x.warp && x.cc !== S.home && x.cc !== eff) setHome(x.cc);
+  // primer arranque: solo se guarda como «casa» si no parece ya túnel (WARP, o salida distinta de la región del idioma)
+  const tunnelled = x && (x.warp || (langRegion() && x.cc !== langRegion()));
+  if (x && !S.homeKnown && !S.pending && !S.on && !tunnelled) setHome(x.cc);
+  else if (x && S.homeKnown && eff && !S.pending && !S.on && !S.pendingOff && !x.warp && x.cc !== S.home && x.cc !== eff) setHome(x.cc);
   if (x && !S.pending && !S.on && !S.pendingOff && !S.exitSeen) { S.exitSeen = true; S.initialExit = x; reconcileInitial(); }
 
   if (S.pending) {
@@ -376,8 +382,11 @@ addEventListener('focus', () => { if (S.pending || S.pendingOff) verify(false); 
 // el país real: primera detección (sin esperar a nadie)
 verify(true).finally(() => { /* el globo ya puede centrarse en casa */ });
 const idle = window.requestIdleCallback || ((f) => setTimeout(f, 200));
-idle(() => { Promise.race([new Promise((r) => setTimeout(r, 2500)), exitReady()]).then(mountGlobeNow); });
-function exitReady() { return new Promise((r) => { const t = setInterval(() => { if (S.homeKnown) { clearInterval(t); r(); } }, 100); }); }
+idle(() => {
+  let poll;
+  const ready = new Promise((r) => { poll = setInterval(() => { if (S.homeKnown) r(); }, 100); });
+  Promise.race([new Promise((r) => setTimeout(r, 2500)), ready]).then(() => { clearInterval(poll); mountGlobeNow(); });
+});
 setTimeout(() => $('#hint').classList.add('gone'), 12000);
 
 if (S.homeKnown) send({ type: 'exit', cc: S.home, loc: CENTROIDS[S.home] });

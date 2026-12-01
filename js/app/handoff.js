@@ -2,6 +2,7 @@
 // a una app cliente gratuita (Hiddify, OpenVPN, Orbot). Módulo puro.
 import { renameLink } from '../shared/links.js';
 import { countryName, flag } from '../shared/geo.js';
+import { plausibleMs } from '../shared/latency.js';
 
 const PLAY = (id) => `https://play.google.com/store/apps/details?id=${id}`;
 
@@ -25,25 +26,25 @@ function subLink(client, subUrl, country) {
     : `v2rayng://install-sub?url=${url}&name=${name}`;
 }
 
-function latency(v) {
+function latency(v, floor) {
   for (const p of [...(v.local?.probes || [])].sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0))) {
-    if (p && Number.isFinite(p.ms)) return p.ms;
+    if (p && Number.isFinite(p.ms)) return plausibleMs(p.ms, floor, v.cc);
   }
-  return Number.isFinite(v.opinion?.ms) ? v.opinion.ms : null;
+  return plausibleMs(v.opinion?.ms, floor, v.cc);
 }
 
-export function clipboardText(best, { cc, max = 10 }) {
+export function clipboardText(best, { cc, max = 10, floor = null }) {
   const country = countryName(cc);
   const lines = [`#profile-title: Órbita · ${country}`];
   for (const v of (best || []).slice(0, max)) {
-    const ms = latency(v);
+    const ms = latency(v, floor);
     const name = `Órbita ${flag(v.cc || cc)} ${country} · ${v.proto}${ms != null ? ` · ${Math.round(ms)} ms` : ''}`;
     lines.push(renameLink(v.raw, name));
   }
   return lines.join('\n');
 }
 
-export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl, best, client = 'hiddify' }) {
+export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl, best, client = 'hiddify', floor = null }) {
   const country = cc ? countryName(cc) : '';
   if (!isClient(client)) throw new Error(`cliente desconocido: ${client}`);
   const cl = CLIENTS[client];
@@ -51,7 +52,7 @@ export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl, best,
   const iosPwa = os === 'ios' && standalone;
   // Universal: copiar los enlaces y pegarlos en cualquier app compatible (también valen la suscripción o el texto).
   if (action === 'copy-links' || (action === 'vpn' && client === 'copy')) {
-    const text = clipboardText(best, { cc });
+    const text = clipboardText(best, { cc, floor });
     return {
       steps: ['Pega los enlaces en tu app (Hiddify, Karing, v2rayNG, Streisand, Shadowrocket…)', 'Elige «Añadir desde el portapapeles»', 'Pulsa Conectar'],
       primary: { kind: 'clipboard', text },
@@ -60,7 +61,7 @@ export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl, best,
     };
   }
   if (action === 'vpn' && client !== 'hiddify') {
-    const text = clipboardText(best, { cc });
+    const text = clipboardText(best, { cc, floor });
     return {
       steps: [`Instala ${cl.name} (gratis) si aún no lo tienes`, 'Hemos copiado los servidores: Órbita abre la app por ti', 'Añade el perfil desde el portapapeles', 'Pulsa Conectar'],
       primary: { kind: 'clipboard+open', href: SCHEME[client], text },
@@ -92,16 +93,16 @@ export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl, best,
         'Pulsa + y elige “Añadir desde el portapapeles”',
         'Pulsa Conectar',
       ],
-      primary: { kind: 'clipboard+open', href: 'hiddify://', text: clipboardText(best, { cc }) },
+      primary: { kind: 'clipboard+open', href: 'hiddify://', text: clipboardText(best, { cc, floor }) },
       // kind = qué pintar; openInSafari = añadir además el aviso de abrir en Safari
-      fallback: { kind: 'show-text', text: clipboardText(best, { cc }), openInSafari: iosPwa },
+      fallback: { kind: 'show-text', text: clipboardText(best, { cc, floor }), openInSafari: iosPwa },
       install,
     };
   }
   if (action === 'vpn-sub') {
     const name = encodeURIComponent(`Órbita · ${country}`);
     const href = os === 'android'
-      ? `intent://import/${subUrl}#Intent;scheme=hiddify;package=app.hiddify.com;S.browser_fallback_url=${encodeURIComponent(PLAY('app.hiddify.com'))};end`
+      ? `intent://import/${encodeURIComponent(subUrl)}#Intent;scheme=hiddify;package=app.hiddify.com;S.browser_fallback_url=${encodeURIComponent(PLAY('app.hiddify.com'))};end`
       : `hiddify://import/${subUrl}#${name}`;
     return {
       steps: ['Abre Hiddify con el botón de abajo', 'Acepta añadir el perfil', 'Pulsa Conectar'],

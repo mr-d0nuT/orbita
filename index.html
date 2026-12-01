@@ -15,12 +15,13 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Órbita">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="css/tokens.css?v=1">
-<link rel="stylesheet" href="css/app.css?v=1">
+<link rel="stylesheet" href="css/tokens.css?v=2">
+<link rel="stylesheet" href="css/app.css?v=2">
 </head>
 <body>
 
 <main class="app" id="app">
+  <div class="globe-layer" id="globeLayer" role="application" aria-label="Globo de servidores. Toca un punto para elegir su país, arrastra para girar, pellizca o usa la rueda para acercar. Flechas: girar; + y −: zoom."></div>
   <header class="top">
     <div class="brand">
       <span class="o-logo"><img id="logo-donut" alt="Órbita" width="42" height="56" src="icons/logo-donut-mano.png"></span>
@@ -39,7 +40,7 @@
   </header>
 
   <div class="stage">
-    <div class="globe-area" id="globeArea" role="application" aria-label="Globo de servidores. Toca un punto para elegir su país, arrastra para girar, pellizca o usa la rueda para acercar. Flechas: girar; + y −: zoom.">
+    <div class="globe-area" id="globeArea">
       <div class="mapctl" role="group" aria-label="Controles del globo">
         <button id="zIn" type="button" aria-label="Acercar"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 3.5v11M3.5 9h11"/></svg></button>
         <button id="zOut" type="button" aria-label="Alejar"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 9h11"/></svg></button>
@@ -167,7 +168,7 @@
   </div>
 </div>
 
-<script type="module" src="js/app/main.js?v=1"></script>
+<script type="module" src="js/app/main.js?v=2"></script>
 <!-- ===== dOnuT badge · mr_d0nuT ===== -->
 <script>
 /* Distintivo de autoría de mr_d0nuT: botón flotante con el dónut que abre

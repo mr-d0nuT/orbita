@@ -13,7 +13,7 @@ export function createCircuit() {
       e.you.textContent = m.on ? `${m.homeName} · oculto` : `${m.homeName} · a la vista`;
       e.srvFlag.textContent = m.srvFlag || '·';
       e.srv.textContent = m.srvName || '—';
-      fill(e.srvMeta, m.proto ? h('span', { class: 'mono' }, m.proto) : '', m.proto ? h('br') : '', m.ms != null ? `${Math.round(m.ms)} ms` : '');
+      fill(e.srvMeta, m.proto ? h('span', { class: 'mono' }, m.proto) : '', m.proto ? h('br') : '', m.msText && m.msText !== '—' ? m.msText : '—');
       e.net.textContent = m.on ? `te ve en ${m.srvName}` : `te ve en ${m.homeName}`;
     },
   };

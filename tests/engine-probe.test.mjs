@@ -72,3 +72,13 @@ test('memory store keeps the last 10 probes and verifications', async () => {
   assert.deepEqual(await m.getPref('a'), { x: 1 });
   assert.equal(await m.getPref('b'), undefined);
 });
+
+test('probeServer: a response faster than the physics floor is blocked, not a latency', async () => {
+  const fetchFn = async () => ({});
+  const slow = (ms) => { let n = 0; return () => (n++ === 0 ? 1000 : 1000 + ms); };
+  const floorMs = () => 20;
+  assert.deepEqual(await probeServer(srv(), { fetchFn, now: slow(7), floorMs }), { status: 'blocked', ms: null });
+  assert.deepEqual(await probeServer(srv(), { fetchFn, now: slow(25), floorMs }), { status: 'ok', ms: 25 });
+  assert.deepEqual(await probeServer(srv(), { fetchFn, now: slow(7), floorMs: 5 }), { status: 'ok', ms: 7 });
+  assert.deepEqual(await probeServer(srv({ cc: 'NO' }), { fetchFn, now: slow(7), floorMs: (s) => (s.cc === 'NO' ? 10 : 0) }), { status: 'blocked', ms: null });
+});

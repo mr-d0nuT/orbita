@@ -2,7 +2,7 @@
 // Los datos (listas de servidores, segunda opinión del robot, fuentes.json) NUNCA pasan por aquí: los gestiona el motor
 // con IndexedDB, y cualquier petición que no sea del armazón se deja ir directa a la red.
 // Súbele el número a CACHE en cada versión: es lo que renueva los archivos (y súbele ?v=N al módulo de entrada).
-const CACHE = 'orbita-v1';
+const CACHE = 'orbita-v2';
 const SHELL = [
   "./",
   "index.html",
@@ -45,6 +45,7 @@ const SHELL = [
   "js/engine/worker.js",
   "js/shared/censor.js",
   "js/shared/geo.js",
+  "js/shared/latency.js",
   "js/shared/links.js",
   "js/shared/score.js",
   "vendor/d3-array/d3-array.js",

@@ -9,6 +9,8 @@
 //   g.zoomBy(1.6);   // the +/- buttons (1.6 and 1/1.6)
 //   g.destroy();
 //
+// Options: { centerOn: element } centres the globe on that element's rectangle instead of on `el` (el is then a full-viewport layer
+// behind the panels; gestures only reach it where nothing covers it).
 // Options: { debug: true } adds g._debug() (camera, drawn points, draw counter); test-only, never set it in the app.
 //
 // `el` is the globe area: it must have a size; the canvas fills it (el becomes position:relative if static).
@@ -67,7 +69,7 @@ function parseCol(c) {
 }
 const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
 
-export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, home = null, debug = false } = {}) {
+export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, home = null, debug = false, centerOn = null } = {}) {
   const rm = !!reducedMotion;
   const ac = new AbortController();
   const sig = { signal: ac.signal };
@@ -148,6 +150,15 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     cv.width = Math.max(1, Math.round(W * DPR)); cv.height = Math.max(1, Math.round(H * DPR));
     GC = { x: W / 2, y: H / 2 };
     R0 = clamp(Math.min(W / 2 - 14, H / 2 - 10), 40, 460);
+    if (centerOn) {
+      // full-bleed layer: the globe is centred on the `centerOn` rectangle (the free space between the panels) and may be
+      // bigger than it, so it slides under the header and the dock (design/direccion-a.html)
+      const f = centerOn.getBoundingClientRect();
+      GC = { x: f.left - r.left + f.width / 2, y: f.top - r.top + f.height / 2 };
+      const fit = Math.min(f.width / 2 - 14, f.height / 2 - 10);
+      const wide = matchMedia('(min-width:900px) and (min-aspect-ratio:6/5)').matches;
+      R0 = wide ? clamp(fit, 150, 430) : clamp(Math.max(fit, Math.min(W * 0.4, 150)), 120, 330);
+    }
     if (!ctl.user) aim(true);
     invalidate();
   }
@@ -511,7 +522,7 @@ export function mountGlobe(el, { reducedMotion = false, onSelect = () => {}, hom
     if (onscreen) { lastDraw = 0; invalidate(); } else { cancelAnimationFrame(raf); raf = 0; }
   }) : null;
   if (io) io.observe(el);
-  const ro = new ResizeObserver(() => layout()); ro.observe(el);
+  const ro = new ResizeObserver(() => layout()); ro.observe(el); if (centerOn) ro.observe(centerOn);
   const mo = new MutationObserver(readColors);
   for (const n of [root, document.body]) if (n) mo.observe(n, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors, sig);

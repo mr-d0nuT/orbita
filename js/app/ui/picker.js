@@ -2,14 +2,17 @@
 // Los nombres de país llegan de geo.js (no de las fuentes); aun así todo va con textContent.
 import { h, fill, icon } from './dom.js';
 import { countryName, flag } from '../../shared/geo.js';
+import { plausibleMs, fmtMs } from '../../shared/latency.js';
 
 const norm = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const SORTS = [
-  { id: 'ms', label: 'Más rápidos para ti', cmp: (a, b) => (a.bestMs ?? 1e9) - (b.bestMs ?? 1e9) || b.responding - a.responding },
-  { id: 'n', label: 'Más servidores', cmp: (a, b) => b.responding - a.responding || (a.bestMs ?? 1e9) - (b.bestMs ?? 1e9) },
+  { id: 'ms', label: 'Más rápidos para ti', cmp: (a, b) => (a.ms ?? 1e9) - (b.ms ?? 1e9) || b.responding - a.responding },
+  { id: 'n', label: 'Más servidores', cmp: (a, b) => b.responding - a.responding || (a.ms ?? 1e9) - (b.ms ?? 1e9) },
   { id: 'name', label: 'Por nombre', cmp: (a, b) => a.name.localeCompare(b.name, 'es') },
 ];
 const signal = (ms) => (ms == null ? 0 : ms < 80 ? 4 : ms < 160 ? 3 : ms < 320 ? 2 : 1);
+
+export const respText = (n) => `${n} ${n === 1 ? 'responde' : 'responden'}`;
 
 export function viasText(c) {
   const out = [];
@@ -43,7 +46,7 @@ export function createPicker({ sheets, onSelect, onVideo }) {
     if (!eff) { fill($('chipTitle'), 'Elegir país'); $('chipMeta').textContent = model.loading ? 'Buscando servidores…' : 'Sin servidores todavía'; fill($('chipTags')); return; }
     fill($('chipTitle'), selected === 'AUTO' ? [h('em', {}, 'Automático'), ` → ${countryName(eff)}`] : countryName(eff));
     $('chipMeta').textContent = c
-      ? `${connected ? 'Saliendo por ' + countryName(eff) + ' · ' : ''}${c.responding} responden${c.bestMs != null ? ` · ${Math.round(c.bestMs)} ms` : ''}`
+      ? `${connected ? 'Saliendo por ' + countryName(eff) + ' · ' : ''}${respText(c.responding)}${plausibleMs(c.bestMs, model.lat, c.cc) != null ? ` · ${fmtMs(c.bestMs, model.lat, c.cc)}` : ''}`
       : 'Sin datos aún';
     const via = c ? viasText(c) : '';
     fill($('chipTags'), via ? h('span', { class: 'route' }, via) : null, ...(c ? videoBadges(c, robotUsable).map((t) => h('span', { class: 'vid' }, t)) : []));
@@ -52,14 +55,14 @@ export function createPicker({ sheets, onSelect, onVideo }) {
   function row(c) {
     const on = model.selected === c.cc;
     const vids = videoBadges(c, model.robotUsable);
-    const s = signal(c.bestMs);
+    const s = signal(c.ms);
     return h('li', {}, h('button', { class: 'row', type: 'button', 'aria-pressed': on, 'data-cc': c.cc, onclick: () => { onSelect(c.cc); sheets.close(); } },
       h('span', { class: 'flag-ball' }, flag(c.cc)),
       h('span', { class: 'row-main' },
         h('span', { class: 'row-name' }, countryName(c.cc)),
-        h('span', { class: 'row-meta' }, `${c.responding} responden · ${viasText(c) || 'sin vías'}`),
+        h('span', { class: 'row-meta' }, `${respText(c.responding)} · ${viasText(c) || 'sin vías'}`),
         vids.length ? h('span', { class: 'row-vid' }, vids.join(' · ')) : null),
-      h('span', { class: 'row-ms' }, h('b', {}, c.bestMs != null ? `${Math.round(c.bestMs)} ms` : '—'), h('span', { class: `sig s${s}` }, h('i'), h('i'), h('i'), h('i'))),
+      h('span', { class: 'row-ms' }, h('b', {}, fmtMs(c.bestMs, model.lat, c.cc)), h('span', { class: `sig s${s}` }, h('i'), h('i'), h('i'), h('i'))),
       icon('M4 10.5l4 4 8-9', { size: 20, stroke: 1.8, cls: 'tick' })));
   }
 
@@ -69,7 +72,7 @@ export function createPicker({ sheets, onSelect, onVideo }) {
     let rows = model.countries.filter((c) => c.responding > 0 || c.vias?.vpn > 0 || c.vias?.vpngate > 0 || c.vias?.tor > 0);
     if (text) rows = rows.filter((c) => norm(countryName(c.cc)).includes(text) || c.cc.toLowerCase() === text);
     if (video) rows = rows.filter((c) => c.video?.netflix || c.video?.youtube);
-    rows = rows.map((c) => ({ ...c, name: countryName(c.cc) })).sort(SORTS[sortIdx].cmp);
+    rows = rows.map((c) => ({ ...c, name: countryName(c.cc), ms: plausibleMs(c.bestMs, model.lat, c.cc) })).sort(SORTS[sortIdx].cmp);
     const items = [];
     if (!text && !video) {
       const auto = model.countries.find((c) => c.cc === model.autoPick);
