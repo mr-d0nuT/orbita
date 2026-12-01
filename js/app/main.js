@@ -6,6 +6,7 @@ import { getExit } from './status.js';
 import { detectPlatform } from './platform.js';
 import { handoffPlan, CLIENTS, isClient, clientsFor } from './handoff.js';
 import { safeUrl, waitLeft, openLink } from './deliver.js';
+import { homeUpdate } from './home.js';
 import { nextRung } from '../shared/score.js';
 import { countryName, flag, CENTROIDS } from '../shared/geo.js';
 import { fmtMs, plausibleMs } from '../shared/latency.js';
@@ -37,8 +38,7 @@ const platform = detectPlatform({
   ua: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints || 0,
   standalone: Boolean(navigator.standalone) || matchMedia('(display-mode: standalone)').matches,
 });
-const langRegion = () => { const m = /[-_]([A-Za-z]{2})\b/.exec(navigator.language || ''); const cc = m ? m[1].toUpperCase() : null; return cc && CENTROIDS[cc] ? cc : null; };
-const guessHome = () => langRegion() || 'ES';
+const guessHome = () => { const m = /[-_]([A-Za-z]{2})\b/.exec(navigator.language || ''); const cc = m ? m[1].toUpperCase() : 'ES'; return CENTROIDS[cc] ? cc : 'ES'; };   // solo hasta conocer la salida real
 const censorSaved = () => { const v = store.get('orbita.censor'); return v === '1' ? true : v === '0' ? false : null; };
 const S = {
   eng: null,                                   // último EngineState
@@ -304,10 +304,9 @@ async function verify(manual) {
   if (x) S.verifiedAt = Date.now();
 
   // primera vez: el país de salida sin conectar es el de casa; después, si cambia sin ser el elegido, se supone que has viajado
-  // primer arranque: solo se guarda como «casa» si no parece ya túnel (WARP, o salida distinta de la región del idioma)
-  const tunnelled = x && (x.warp || (langRegion() && x.cc !== langRegion()));
-  if (x && !S.homeKnown && !S.pending && !S.on && !tunnelled) setHome(x.cc);
-  else if (x && S.homeKnown && eff && !S.pending && !S.on && !S.pendingOff && !x.warp && x.cc !== S.home && x.cc !== eff) setHome(x.cc);
+  // «casa»: primera salida sin WARP; después, si cambia sin ser el país elegido, se supone que has viajado
+  const nh = homeUpdate({ homeKnown: S.homeKnown, home: S.home, exit: x, eff, idle: !S.pending && !S.on && !S.pendingOff });
+  if (nh) setHome(nh);
   if (x && !S.pending && !S.on && !S.pendingOff && !S.exitSeen) { S.exitSeen = true; S.initialExit = x; reconcileInitial(); }
 
   if (S.pending) {
