@@ -17,6 +17,8 @@ sealed interface BridgeMsg {
     data class Explore(val cc: String?, val links: List<String>) : BridgeMsg
     data class OpenExternal(val url: String) : BridgeMsg
     data class Download(val name: String, val mime: String, val text: String) : BridgeMsg
+    /** Respuesta a {t:'back'}: la página cerró algo (true) o no tenía nada abierto. */
+    data class BackResult(val handled: Boolean) : BridgeMsg
 }
 
 object BridgeProtocol {
@@ -35,6 +37,8 @@ object BridgeProtocol {
     private val FILE_NAME = Regex("^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$")
     private val MIME = Regex("^[A-Za-z0-9][A-Za-z0-9.+-]{0,60}/[A-Za-z0-9][A-Za-z0-9.+-]{0,60}$")
 
+    const val BACK_MESSAGE = """{"t":"back"}"""
+
     /** Solo la propia página de la app, por https, en el host exacto y sin puerto raro. */
     fun isTrustedOrigin(scheme: String?, host: String?, port: Int): Boolean =
         scheme == "https" && host == ORIGIN_HOST && (port == -1 || port == 443)
@@ -44,12 +48,14 @@ object BridgeProtocol {
         if (text == null || text.length > MAX_MESSAGE_CHARS) return null
         val o = try {
             JSONObject(text)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // También StackOverflowError de un JSON anidado a propósito (`[[[[…`): nunca debe tumbar la app.
             return null
         }
         return when (o.optString("t", "")) {
             "disconnect" -> BridgeMsg.Disconnect
             "status" -> BridgeMsg.Status
+            "backResult" -> BridgeMsg.BackResult(o.optBoolean("handled", false))
             "connect" -> {
                 val cc = ccOf(o.opt("cc")) ?: return null
                 val links = linksOf(o.opt("links")) ?: return null

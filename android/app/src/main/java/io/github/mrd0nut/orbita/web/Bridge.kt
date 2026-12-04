@@ -34,6 +34,7 @@ class Bridge(
     interface Actions {
         fun openExternal(url: String)
         fun saveFile(name: String, mime: String, text: String)
+        fun backResult(handled: Boolean)
     }
 
     private companion object {
@@ -70,6 +71,7 @@ class Bridge(
             is BridgeMsg.Explore -> Logs.debug(TAG) { "explore: ${m.links.size} enlaces (sin efecto aún)" }
             is BridgeMsg.OpenExternal -> actions.openExternal(m.url)
             is BridgeMsg.Download -> actions.saveFile(m.name, m.mime, m.text)
+            is BridgeMsg.BackResult -> actions.backResult(m.handled)
         }
     }
 
@@ -93,11 +95,15 @@ class Bridge(
                     { config ->
                         tags = BridgeProtocol.tagsOf(config)
                         consent.connect(config, ConnMeta(m.cc, m.name.ifBlank { m.cc }))
+                        push(VpnController.state.value)
                     },
                     { e ->
                         VpnController.reportError(
                             if (e is IllegalArgumentException) BridgeProtocol.NO_VALID_SERVERS else Messages.engine(e.message),
                         )
+                        // El StateFlow descarta valores iguales: un fallo idéntico al anterior no emitiría nada y la página
+                        // se quedaría en «Conectando…». Se empuja siempre el estado actual tras cada intento.
+                        push(VpnController.state.value)
                     },
                 )
             }
@@ -118,6 +124,18 @@ class Bridge(
         } catch (e: Exception) {
             // La página se recargó o se cerró: el siguiente mensaje suyo trae un canal nuevo.
             reply = null
+        }
+    }
+
+    /** Mensaje suelto hacia la página (p. ej. {t:'back'}); false si no hay canal. */
+    fun postRaw(text: String): Boolean {
+        val r = reply ?: return false
+        return try {
+            r.postMessage(text)
+            true
+        } catch (e: Exception) {
+            reply = null
+            false
         }
     }
 

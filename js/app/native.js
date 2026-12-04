@@ -7,6 +7,7 @@
 //   {t:'openExternal', url} | {t:'download', name, mime, text}
 // nativo -> JS (NativeBridge.onmessage):
 //   {t:'state', phase:'idle'|'connecting'|'connected'|'error', cc, activeTag, delays:{tag:ms}, tags:{tag:'host:port'}, up, down, error}
+//   {t:'back'} (botón Atrás de Android; la página contesta {t:'backResult', handled})
 //   {t:'explore', results:[{fp?, raw, ok, ms, exitCc, t}]} | {t:'exit', ip, cc}
 export const NATIVE_MAX_LINKS = 30;     // el nativo admite hasta 60; la interfaz manda los mejores 30
 export const NATIVE_RAW_MAX = 4096;
@@ -50,6 +51,7 @@ export function normalizeIncoming(data) {
       activeTag: str(m.activeTag, 32), delays, tags, up: num(m.up), down: num(m.down), error: str(m.error, 400) || null,
     };
   }
+  if (m.t === 'back') return { t: 'back' };
   if (m.t === 'exit') return typeof m.ip === 'string' && typeof m.cc === 'string' && /^[A-Z]{2}$/.test(m.cc) ? { t: 'exit', ip: m.ip.slice(0, 64), cc: m.cc } : null;
   if (m.t === 'explore') return { t: 'explore', results: (Array.isArray(m.results) ? m.results : []).slice(0, 200).filter((r) => r && typeof r.raw === 'string') };
   return null;
@@ -84,6 +86,7 @@ export function createNative(getBridge = () => globalThis.NativeBridge) {
       return post({ t: 'connect', cc, name: String(name || '').slice(0, 64), links: list });
     },
     nativeDisconnect: () => post({ t: 'disconnect' }),
+    nativeBackResult: (handled) => post({ t: 'backResult', handled: handled === true }),
     nativeStatus: () => { attach(); return post({ t: 'status' }); },
     // Pide el estado actual y espera la primera respuesta (null si el nativo no contesta a tiempo).
     nativeReady(timeoutMs = 1500) {
@@ -114,4 +117,4 @@ export function createNative(getBridge = () => globalThis.NativeBridge) {
 }
 
 const def = createNative();
-export const { isNative, onNative, nativeConnect, nativeDisconnect, nativeStatus, nativeReady, nativeExplore, nativeOpenExternal, nativeDownload } = def;
+export const { isNative, onNative, nativeConnect, nativeDisconnect, nativeStatus, nativeBackResult, nativeReady, nativeExplore, nativeOpenExternal, nativeDownload } = def;

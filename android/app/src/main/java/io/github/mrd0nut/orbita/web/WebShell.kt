@@ -50,6 +50,18 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
         private const val TAG = "OrbitaWeb"
         const val REQUEST_SAVE = 0x0b19
         private const val GOOGLE_WEBVIEW_PKG = "com.google.android.webview"
+        private const val BACK_TIMEOUT_MS = 400L
+        private const val MAX_RECREATES = 2
+        private const val RECREATE_WINDOW_MS = 60_000L
+        // Del proceso, no de la actividad: cuenta los reinicios por caída del WebView aunque la actividad se recree.
+        private val recreates = ArrayDeque<Long>()
+    }
+
+    /** ¿Se puede recrear otra vez? Como mucho [MAX_RECREATES] por minuto. */
+    private fun mayRecreate(): Boolean = synchronized(recreates) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        while (recreates.isNotEmpty() && now - recreates.first() > RECREATE_WINDOW_MS) recreates.removeFirst()
+        if (recreates.size >= MAX_RECREATES) false else { recreates.addLast(now); true }
     }
 
     val root = FrameLayout(activity)
@@ -87,12 +99,12 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
             null
         }
         if (!WebViewVersion.supported(version)) {
-            showUpdateNeeded()
+            showMessage(WebViewVersion.UPDATE_MESSAGE, true)
             return
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             // Sin puente seguro no hay VPN desde la interfaz: mismo aviso (actualizar WebView).
-            showUpdateNeeded()
+            showMessage(WebViewVersion.UPDATE_MESSAGE, true)
             return
         }
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
@@ -144,7 +156,14 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 // El proceso del WebView murió (memoria): se recrea la actividad; el estado real de la VPN se vuelve a leer.
                 Logs.fail(TAG, "render process gone")
-                activity.runOnUiThread { activity.recreate() }
+                activity.runOnUiThread {
+                    if (mayRecreate()) activity.recreate()
+                    else {
+                        webView?.let { root.removeView(it); it.destroy() }
+                        webView = null
+                        showMessage("El visor web de Android se ha cerrado varias veces seguidas.\n\nCierra Órbita, reinicia el móvil si sigue pasando y vuelve a abrirla.", false)
+                    }
+                }
                 return true
             }
         }
@@ -164,7 +183,11 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
                     override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                         finish(request.url.toString()); return true
                     }
-                    override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) = finish(url)
+                    // La ventana nace en about:blank: se espera a la URL de verdad.
+                    override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                        if (url.isNullOrBlank() || url == "about:blank") return
+                        finish(url)
+                    }
                 }
                 (resultMsg.obj as WebView.WebViewTransport).webView = tmp
                 resultMsg.sendToTarget()
@@ -188,6 +211,31 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
         bridgeImpl.close()
         webView?.let { root.removeView(it); it.destroy() }
         webView = null
+    }
+
+    // ---- estado y botón Atrás ----
+
+    /** Vuelve a mandar a la página el estado actual (tras un permiso o un error, aunque sea igual al anterior). */
+    fun pushState() { bridgeImpl.push(VpnController.state.value) }
+
+    private var backFallback: (() -> Unit)? = null
+    private val backHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Atrás: la página cierra primero lo que tenga abierto (hoja, aviso); si no, [fallback] (comportamiento normal). */
+    fun onBack(fallback: () -> Unit) {
+        backFallback?.let { backHandler.removeCallbacksAndMessages(null) }
+        if (webView == null || !bridgeImpl.postRaw(BridgeProtocol.BACK_MESSAGE)) { fallback(); return }
+        backFallback = fallback
+        backHandler.postDelayed({ backFallback?.let { f -> backFallback = null; f() } }, BACK_TIMEOUT_MS)
+    }
+
+    override fun backResult(handled: Boolean) {
+        activity.runOnUiThread {
+            val f = backFallback ?: return@runOnUiThread
+            backFallback = null
+            backHandler.removeCallbacksAndMessages(null)
+            if (!handled) f()
+        }
     }
 
     // ---- navegación ----
@@ -290,7 +338,7 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
 
     // ---- WebView demasiado viejo ----
 
-    private fun showUpdateNeeded() {
+    private fun showMessage(message: String, playButton: Boolean) {
         val col = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -298,12 +346,12 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
         }
         val dark = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         col.addView(TextView(activity).apply {
-            text = WebViewVersion.UPDATE_MESSAGE
+            text = message
             textSize = 17f
             gravity = Gravity.CENTER
             setTextColor(if (dark) Color.WHITE else Color.BLACK)
         })
-        col.addView(Button(activity).apply {
+        if (playButton) col.addView(Button(activity).apply {
             text = "Abrir Google Play"
             setOnClickListener {
                 try {

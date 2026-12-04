@@ -42,8 +42,9 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         shell.onResume()
-        // El estado se lee del servicio en marcha (o «Sin proteger» si no lo hay).
+        // El estado se lee del servicio en marcha (o «Sin proteger» si no lo hay) y se le cuenta a la página.
         VpnController.refresh(this)
+        shell.pushState()
     }
 
     override fun onPause() {
@@ -54,6 +55,11 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         shell.destroy()
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        shell.onBack { super.onBackPressed() }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -68,7 +74,7 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (consent.onActivityResult(requestCode, resultCode)) return
+        if (consent.onActivityResult(requestCode, resultCode)) { shell.pushState(); return }
         if (shell.onActivityResult(requestCode, resultCode, data)) return
         super.onActivityResult(requestCode, resultCode, data)
     }

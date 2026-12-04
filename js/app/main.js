@@ -7,7 +7,7 @@ import { detectPlatform } from './platform.js';
 import { handoffPlan, CLIENTS, isClient, clientsFor } from './handoff.js';
 import { safeUrl, waitLeft, openLink } from './deliver.js';
 import { homeUpdate, TRAVEL_GAP_MS } from './home.js';
-import { isNative, onNative, nativeDisconnect, nativeReady } from './native.js';
+import { isNative, onNative, nativeDisconnect, nativeReady, nativeStatus, nativeBackResult } from './native.js';
 import { nextRung, noServersRung, nextBatch } from '../shared/score.js';
 import { countryName, flag, CENTROIDS } from '../shared/geo.js';
 import { fmtMs, plausibleMs } from '../shared/latency.js';
@@ -88,8 +88,12 @@ function reconcileInitial() {
   if (!S.on && !S.pending && !S.busy && x.cc === eff && x.cc !== S.home && !x.warp) { S.on = true; S.onCC = x.cc; app.classList.add('on'); toggle.showOn(); }
 }
 const nextState = (ms) => new Promise((res) => { const t = setTimeout(res, ms); stateWaiters.push(() => { clearTimeout(t); res(); }); });
-send({ type: 'init' });
-if (S.censorChoice !== null) send({ type: 'censor', on: S.censorChoice });
+// En la app de Android se lee antes el estado de la VPN (y se pausa el sondeo si ya está conectada): el motor no arranca ni verifica antes.
+const nativeUp = S.native ? nativeReady(1500) : Promise.resolve();
+nativeUp.then(() => {
+  send({ type: 'init' });
+  if (S.censorChoice !== null) send({ type: 'censor', on: S.censorChoice });
+});
 
 // ---------- componentes ----------
 const sheets = createSheets({ app, scrim: $('#scrim') });
@@ -451,6 +455,12 @@ function kickVerify() {
   go();
 }
 function onNativeMsg(m) {
+  if (m.t === 'back') {                              // botón Atrás de Android: primero se cierra lo que esté abierto
+    const open = Boolean(sheets.current);
+    if (open) sheets.close();
+    nativeBackResult(open);
+    return;
+  }
   if (m.t !== 'state') return;                       // 'explore' y 'exit': ganchos del Explorador (4b), sin uso todavía
   const was = S.nat?.phase;
   S.nat = m;
@@ -482,14 +492,15 @@ if (S.native) onNative(onNativeMsg);
 // ---------- ciclo de vida ----------
 document.addEventListener('visibilitychange', () => {
   send({ type: 'visibility', hidden: document.hidden });
-  if (!document.hidden) verify(false);
+  if (!document.hidden) nativeUp.then(() => verify(false));
+  if (!document.hidden && S.native && S.pending) nativeStatus();   // por si un aviso idéntico no llegó
 });
-addEventListener('focus', () => { if (S.pending || S.pendingOff) verify(false); });
+addEventListener('focus', () => { if (S.native && S.pending) nativeStatus(); if (S.pending || S.pendingOff) verify(false); });
 
 // el país real: primera detección (sin esperar a nadie)
 // En la app de Android primero se lee el estado real de la VPN (puede seguir en marcha tras reabrir): así la IP de
 // salida de un túnel anterior no se toma por la de casa.
-(S.native ? nativeReady(1500) : Promise.resolve()).then(() => verify(true)).finally(() => { /* el globo ya puede centrarse en casa */ });
+nativeUp.then(() => verify(true)).finally(() => { /* el globo ya puede centrarse en casa */ });
 const idle = window.requestIdleCallback || ((f) => setTimeout(f, 200));
 idle(() => {
   let poll;

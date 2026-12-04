@@ -140,7 +140,7 @@ test('downloads and external links go through the bridge when it exists', async 
 test('main.js: no service worker inside the app, and the native status is read before the first exit check', () => {
   const src = readFileSync(new URL('../js/app/main.js', import.meta.url), 'utf8');
   assert.match(src, /if \(!S\.native && location\.hostname !== 'appassets\.androidplatform\.net' && 'serviceWorker' in navigator/);
-  assert.match(src, /\(S\.native \? nativeReady\(1500\) : Promise\.resolve\(\)\)\.then\(\(\) => verify\(true\)\)/);
+  assert.match(src, /nativeUp\.then\(\(\) => verify\(true\)\)/);
   assert.match(src, /if \(S\.native && S\.pending && S\.nat\?\.phase !== 'connected'\) return;/);
 });
 
@@ -179,4 +179,31 @@ test('worker: with the native VPN up it does not probe from the device; it resum
   const before = probes();
   await engine.handle({ type: 'probeResult', results: [{ raw: raw(1), ok: true, ms: 50, exitCc: 'DE', t: 1 }] });
   assert.equal(probes(), before, 'probeResult hook is accepted and inert');
+});
+
+test('a repeated identical error state still reaches the page every time (no dedupe in the adapter)', () => {
+  const { b } = fakeBridge();
+  const n = createNative(() => b);
+  const got = [];
+  n.onNative((m) => got.push(m.error));
+  const err = { t: 'state', phase: 'error', error: 'Has cancelado el permiso de VPN.' };
+  b.deliver(err); b.deliver(err);
+  assert.deepEqual(got, [err.error, err.error]);
+});
+
+test('page re-requests status on focus/visibility while a native connect is pending; init waits for the native status; Back closes sheets', () => {
+  const src = readFileSync(new URL('../js/app/main.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(!document\.hidden && S\.native && S\.pending\) nativeStatus\(\)/);
+  assert.match(src, /if \(S\.native && S\.pending\) nativeStatus\(\)/);
+  assert.match(src, /nativeUp\.then\(\(\) => \{\s*send\(\{ type: 'init' \}\)/);
+  assert.match(src, /nativeUp\.then\(\(\) => verify\(false\)\)/);
+  assert.match(src, /nativeBackResult\(open\)/);
+});
+
+test('back message from native is normalized and the answer is posted', () => {
+  assert.deepEqual(normalizeIncoming('{"t":"back"}'), { t: 'back' });
+  const { b, sent } = fakeBridge();
+  const n = createNative(() => b);
+  n.nativeBackResult(true); n.nativeBackResult('yes');
+  assert.deepEqual(sent, [{ t: 'backResult', handled: true }, { t: 'backResult', handled: false }]);
 });

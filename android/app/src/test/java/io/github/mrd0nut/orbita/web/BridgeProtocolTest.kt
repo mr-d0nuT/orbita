@@ -141,4 +141,21 @@ class BridgeProtocolTest {
         assertTrue(BridgeProtocol.tagsOf("no json").isEmpty())
         assertTrue(BridgeProtocol.tagsOf(null).isEmpty())
     }
+
+    @Test fun deeplyNestedJsonDoesNotCrash() {
+        assertNull(BridgeProtocol.parse("[".repeat(300_000)))
+        assertNull(BridgeProtocol.parse("""{"t":"connect","links":""" + "[".repeat(300_000)))
+    }
+
+    @Test fun backResultAndBackMessage() {
+        assertEquals(BridgeMsg.BackResult(true), BridgeProtocol.parse("""{"t":"backResult","handled":true}"""))
+        assertEquals(BridgeMsg.BackResult(false), BridgeProtocol.parse("""{"t":"backResult"}"""))
+        assertEquals("back", JSONObject(BridgeProtocol.BACK_MESSAGE).getString("t"))
+    }
+
+    @Test fun identicalErrorStatesEncodeIdentically() {
+        // El puente empuja el estado tras cada intento aunque no cambie: el texto es el mismo y la página lo trata igual.
+        val e = VpnState(Phase.Idle, error = "Has cancelado el permiso de VPN.")
+        assertEquals(BridgeProtocol.encodeState(e, emptyMap()), BridgeProtocol.encodeState(e.copy(), emptyMap()))
+    }
 }
