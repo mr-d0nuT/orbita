@@ -205,7 +205,7 @@ jobs:
             cp "$f" "$out"
             if [[ "$SIGNED" == "true" ]]; then
               "$AS" verify --print-certs "$out" | tee "$RUNNER_TEMP/verify.txt"
-              got=$(grep -m1 'Signer #1 certificate SHA-256 digest' "$RUNNER_TEMP/verify.txt" | sed 's/.*: *//' | tr -d ':' | tr 'A-F' 'a-f')
+              got=$(grep -m1 'Signer.*certificate SHA-256 digest' "$RUNNER_TEMP/verify.txt" | sed 's/.*: *//' | tr -d ':' | tr 'A-F' 'a-f')
               [[ "$got" == "$EXPECTED_SHA256" ]] || { echo "::error::Huella de firma inesperada en $out"; exit 1; }
             fi
           done
