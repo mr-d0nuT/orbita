@@ -49,7 +49,7 @@ Una app con la sencillez de 1.1.1.1 (un botón grande, un estado claro) para **n
   - Hiddify prueba los servidores que recibe y se queda con el más rápido.
 - **Tor:** ninguna app de Tor acepta el país desde un enlace. Se elige dentro de Orbot («Limit Exit Countries» en iPhone/Mac; selector o «Exit Nodes» en Android). Orbot iPhone/Mac se abre con `https://orbot.app/rc/start`; Orbot Android no se puede abrir desde una web. Para censura, Orbot ofrece Snowflake y puentes obfs4.
 - **Detección del túnel (CORS verificado):** `https://1.1.1.1/cdn-cgi/trace` (ip, `loc=`), respaldo `https://api.country.is/` y `https://ipwho.is/`.
-- **Red de este Mac:** solo deja salir por los puertos 53, 80, 443 y 8080 (afecta a las pruebas de desarrollo, no a los usuarios).
+- **Red de desarrollo:** puede restringir puertos; las pruebas de túnel se hacen en GitHub Actions (no afecta a los usuarios).
 - **Sin Xcode completo ni SDK de Android** en el Mac: nada nativo en esta fase.
 - **GitHub:** cuenta `mr-d0nuT`; la app se publica en GitHub Pages como las demás. GitHub desactivó una de las repos de origen; por eso **la app no depende de nada nuestro alojado** salvo sus propios archivos.
 

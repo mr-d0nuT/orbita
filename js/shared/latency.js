@@ -4,17 +4,20 @@ import { CENTROIDS, distanceKm } from './geo.js';
 
 export const FLOOR_MIN_MS = 3;       // por debajo, el navegador lo rechazó en local
 export const FLOOR_UNKNOWN_MS = 5;   // sin ubicación del usuario: suelo prudente para otros países
+export const FOREIGN_MIN_MS = 12;    // otro país: ni el vecino más cercano contesta en menos (el rechazo local de un puerto bloqueado sí)
 export const TOLERANCE = 0.6;        // los centroides no son la dirección real del servidor
 
 // ctx = { userLoc: [lat, lon] | null, userCC: 'ES' | null }; cc = país del servidor.
 export function minPlausibleMs(ctx, cc) {
   const loc = ctx?.userLoc;
   const c = cc && CENTROIDS[cc];
+  const foreign = Boolean(ctx?.userCC && cc && cc !== ctx.userCC);
   if (Array.isArray(loc) && loc.length === 2 && c) {
     const rtt = (2 * distanceKm(loc, c)) / 200_000 * 1000;          // ms
-    return Math.max(FLOOR_MIN_MS, rtt * TOLERANCE);
+    return Math.max(foreign ? FOREIGN_MIN_MS : FLOOR_MIN_MS, rtt * TOLERANCE);
   }
-  return ctx?.userCC && cc === ctx.userCC ? FLOOR_MIN_MS : FLOOR_UNKNOWN_MS;
+  if (ctx?.userCC && cc === ctx.userCC) return FLOOR_MIN_MS;
+  return foreign ? FOREIGN_MIN_MS : FLOOR_UNKNOWN_MS;
 }
 
 // ms utilizable (número) o null si no es plausible.

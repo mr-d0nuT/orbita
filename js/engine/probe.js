@@ -23,10 +23,11 @@ export async function probeServer(s, { fetchFn, now = Date.now, timeoutMs = 4000
   });
   const host = s.host.includes(':') ? `[${s.host}]` : s.host;
   const attempt = Promise.resolve()
-    .then(() => fetchFn(`https://${host}:${s.port}/`, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal }))
+    .then(() => fetchFn(`https://${host}:${s.port}/`, { mode: 'no-cors', cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit', signal: ctl.signal }))
     .then(() => 'done', (e) => (e?.name === 'AbortError' ? 'timeout' : 'done'));
   const outcome = await Promise.race([attempt, timeout]);
   clearTimeout(timer);
+  ctl.abort();                                    // ya hay resultado: que no siga el apretón TLS en segundo plano
   if (outcome === 'timeout') return { status: 'timeout', ms: null };
   const ms = now() - start;
   if (ms < MIN_MEASURABLE_MS) return { status: 'skip', ms: null };
@@ -46,4 +47,27 @@ export async function probeMany(list, { concurrency = 8, stop, ...opts } = {}, o
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, list.length)) }, worker));
+}
+
+// Rechazo local: un cortafuegos que corta un puerto contesta igual de rápido sea cual sea el «servidor», así que
+// muchos «ok» de países distintos casi con el mismo tiempo en un mismo puerto no son servidores, son el mismo reinicio.
+// samples = [{ port, cc, ms }] (solo resultados ok). -> Set de los elementos de `samples` que son rechazo local.
+// 443 se excluye: es el puerto normal de Cloudflare y de casi todo, y allí un grupo de tiempos parecidos es un CDN real.
+export function findLocalRejections(samples, { minCount = 6, minCountries = 3, windowMs = 4, maxMs = 40, ignorePorts = [443] } = {}) {
+  const bad = new Set();
+  const byPort = new Map();
+  for (const x of samples) {
+    if (!Number.isFinite(x.ms) || x.ms > maxMs || ignorePorts.includes(x.port)) continue;
+    if (!byPort.has(x.port)) byPort.set(x.port, []);
+    byPort.get(x.port).push(x);
+  }
+  for (const list of byPort.values()) {
+    list.sort((a, b) => a.ms - b.ms);
+    for (let i = 0, j = 0; i < list.length; i++) {
+      while (list[i].ms - list[j].ms > windowMs) j++;
+      const win = list.slice(j, i + 1);
+      if (win.length >= minCount && new Set(win.map((w) => w.cc).filter(Boolean)).size >= minCountries) for (const w of win) bad.add(w);
+    }
+  }
+  return bad;
 }

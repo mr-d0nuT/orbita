@@ -2,7 +2,7 @@
 // últimas pruebas, la escalera de conexión inteligente y la segunda opinión del robot.
 // Nada de esto es de confianza: nombres de host, etiquetas y errores se pintan con textContent.
 import { h, fill } from './dom.js';
-import { W } from '../../shared/score.js';
+import { W, opinionWeight } from '../../shared/score.js';
 import { protocolWeight } from '../../shared/censor.js';
 import { countryName, flag } from '../../shared/geo.js';
 import { plausibleMs } from '../../shared/latency.js';
@@ -21,9 +21,11 @@ export function factors(s, { now, censor, lat = null }) {
   const op = s.opinion;
   if (op && now - op.t <= W.OPINION_MAX_AGE) {
     const rate = Math.min(Math.max(Number(op.okRate) || 0, 0), 1);
+    const w = opinionWeight(op, now);
+    const old = w < 1 ? ` (de ${ago(op.t, now)}, pesa ${Math.round(w * 100)} %)` : '';
     out.push(op.ok
-      ? { text: `El robot confirma: sale por ${countryName(s.cc)}${op.video?.netflix === 'full' ? ' y Netflix completo' : ''}`, pts: W.OPINION_OK + rate * W.OPINION_RATE, max: W.OPINION_OK + W.OPINION_RATE }
-      : { text: 'El robot lo ve caído', pts: W.OPINION_BAD, max: W.OPINION_OK + W.OPINION_RATE });
+      ? { text: `El robot confirma: sale por ${countryName(s.cc)}${op.video?.netflix === 'full' ? ' y Netflix completo' : ''}${old}`, pts: w * (W.OPINION_OK + rate * W.OPINION_RATE), max: W.OPINION_OK + W.OPINION_RATE }
+      : { text: `El robot lo ve caído${old}`, pts: w * W.OPINION_BAD, max: W.OPINION_OK + W.OPINION_RATE });
   }
   const probes = [...(s.local?.probes || [])].sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0));
   const hit = probes.find((p) => plausibleMs(p.ms, lat, s.cc) != null);
@@ -77,7 +79,7 @@ export function createBrain({ body }) {
       h('div', { class: 'why-h' },
         h('span', { class: 'flag-ball' }, flag(eff)),
         h('div', { class: 'why-id' }, h('b', {}, `${countryName(eff)} · nº 1`), h('small', {}, `${s.host}:${s.port}`)),
-        h('div', { class: 'score' }, String(state.best.length), h('small', {}, 'mejores'))),
+        h('div', { class: 'score' }, String(Math.min(state.best.length, 10)), h('small', {}, 'mejores'))),
       ...fs.map((f) => h('div', { class: 'factor' },
         h('span', {}, f.text), h('span', {}, `${f.pts >= 0 ? '+' : '−'}${Math.round(Math.abs(f.pts))}`),
         h('span', { class: 'bar' }, h('i', { style: `width:${Math.max(3, Math.min(100, (Math.max(f.pts, 0) / f.max) * 100))}%` })))),
@@ -90,7 +92,7 @@ export function createBrain({ body }) {
     $('srcR').textContent = list.length ? `${up} de ${list.length} vivas` : '';
     fill($('fuentes'), list.length ? list.map((r) => {
       const how = r.ok
-        ? (r.fromCache ? `copia guardada${r.cachedAt ? ' ' + ago(r.cachedAt, now) : ''}` : r.mirrorIndex > 0 ? `llegó por el espejo ${r.mirrorIndex + 1}` : 'directa')
+        ? (r.fromCache ? `copia guardada${r.cachedAt ? ' ' + ago(r.cachedAt, now) : ''}` : r.reusedAt ? `consultada ${ago(r.reusedAt, now)} (1 vez por hora)` : r.mirrorIndex > 0 ? `llegó por el espejo ${r.mirrorIndex + 1}` : 'directa')
         : (r.error || 'no responde');
       return h('div', { class: `src${r.ok ? '' : ' down'}` },
         h('span', { class: `dot${r.ok ? '' : ' down'}` }), h('span', { class: 'n' }, String(r.id)),
@@ -117,7 +119,9 @@ export function createBrain({ body }) {
     const mode = censorChoice === true ? 'activado por ti' : censorChoice === false ? 'desactivado por ti'
       : state.censor ? 'automático, se detectan bloqueos' : 'automático, no se detectan bloqueos';
     const next = b.lastProbeAt ? ` Próxima ronda de pruebas en <T>.` : '';
-    const robot = b.robotUsable && b.robotAt ? `Segunda opinión del robot: ${ago(b.robotAt, now)}.` : 'Segunda opinión no disponible.';
+    const robot = b.robotAt
+      ? `Segunda opinión del robot: ${ago(b.robotAt, now)}${b.robotUsable ? '' : ' (demasiado antigua, no se usa)'}.`
+      : 'Segunda opinión no disponible.';
     const el = $('fine');
     const parts = (`Modo censura: ${mode}.${next} ${robot}`).split('<T>');
     fill(el, parts[0], parts[1] != null ? h('span', { id: 'nextRound' }, '') : null, parts[1] ?? '');

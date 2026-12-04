@@ -193,3 +193,18 @@ test('clipboardText leaves out latencies below the physics floor', () => {
   assert.equal(decodeURIComponent(t[1].split('#')[1]), 'Órbita 🇳🇴 Noruega · trojan');
   assert.equal(decodeURIComponent(t[2].split('#')[1]), 'Órbita 🇳🇴 Noruega · trojan · 52 ms');
 });
+
+test('downloadOvpn fetches the text and saves it as an .ovpn file', async () => {
+  const { downloadOvpn } = await import('../js/app/deliver.js');
+  const saved = [];
+  const ok = await downloadOvpn('https://raw.example.com/data/ovpn/public-vpn-1.ovpn', {
+    fetchFn: async (u, init) => { assert.equal(init.referrerPolicy, 'no-referrer'); return { ok: true, text: async () => 'client\nremote 203.0.113.5 443\n' }; },
+    save: (text, type, name) => saved.push([type, name, text.length]),
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(saved, [['application/x-openvpn-profile', 'public-vpn-1.ovpn', 30]]);
+  const bad = (text) => downloadOvpn('https://raw.example.com/ovpn/a.ovpn', { fetchFn: async () => ({ ok: true, text: async () => text }), save: () => assert.fail('must not save') });
+  assert.equal(await bad('<html>not a profile</html>'), false);
+  assert.equal(await downloadOvpn('http://raw.example.com/ovpn/a.ovpn', { fetchFn: async () => assert.fail('http'), save: () => {} }), false);
+  assert.equal(await downloadOvpn('https://raw.example.com/ovpn/..ovpn', { fetchFn: async () => assert.fail('name'), save: () => {} }), false);
+});

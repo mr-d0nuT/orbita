@@ -21,12 +21,18 @@ Para conectarte, Órbita te pasa los servidores a una app gratuita: **Hiddify** 
 
 - Descarga listas públicas de servidores gratuitos desde varias fuentes y espejos (si una cae, sigue con las demás).
 - **Prueba los servidores desde tu propio dispositivo** al abrirse y mientras está abierta, y recuerda los que te funcionaron.
-- Un robot comprueba cada hora, de punta a punta, qué servidores funcionan de verdad, desde qué país salen y si Netflix o YouTube los bloquean.
+- Un robot comprueba periódicamente (se programa cada hora, pero GitHub lo frena y suele salir una vez al día), de punta a punta, qué servidores funcionan de verdad, desde qué país salen y si Netflix o YouTube los bloquean.
 - Sin cuentas, sin analítica: todo se decide en tu dispositivo.
 
 ## Aviso
 
 Los servidores son de desconocidos: pueden ver qué webs visitas, no el contenido de las webs con candado (https). No los uses para el banco ni para nada sensible.
+
+## Para desarrolladores
+
+- `npm test` (Node 22): pruebas del motor, la interfaz pura y el robot. Sin compilación ni dependencias.
+- Tras cambiar cualquier archivo de la app (HTML, CSS, JS, iconos, `vendor/`), ejecuta `node scripts/sw-hash.mjs`: regenera la lista y el nombre de caché de `sw.js` (una prueba falla si se olvida). Sube además `?v=N` en `index.html` para el navegador.
+- Robot: `node robot/run.mjs --out out --prev prev [--dry]` (`--dry` solo cuenta candidatos y comprobaciones previstas).
 
 ## Licencia
 

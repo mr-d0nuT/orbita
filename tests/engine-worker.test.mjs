@@ -41,7 +41,7 @@ async function makeWeb({ withOpinion = true } = {}) {
       }
     }
     web['https://o0/opinion.json'] = JSON.stringify({ schema: 1, generatedAt: T0 - H, servers });
-    web['https://o0/vpngate.json'] = JSON.stringify([{ id: 'x1', host: 'v', ip: '1.1.1.1', cc: 'DE', mbps: 50, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443 }, { id: 'x2', host: 'v', ip: '1.1.1.2', cc: 'JP', mbps: 10, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443 }]);
+    web['https://o0/vpngate.json'] = JSON.stringify({ schema: 1, generatedAt: T0 - H, servers: [{ id: 'x1', host: 'v', ip: '203.0.113.1', cc: 'DE', mbps: 50, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443, tcp: true }, { id: 'x2', host: 'v', ip: '203.0.113.2', cc: 'JP', mbps: 10, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443, tcp: null }] });
     web['https://o0/status.json'] = '{}';
   }
   return web;
@@ -258,8 +258,129 @@ test('probes faster than the physics floor are blocked: not responding, no bestM
   await near.engine.handle({ type: 'init' });
   for (const cc of ['DE', 'FR']) {
     const c = far.last().countries.find((x) => x.cc === cc), n = near.last().countries.find((x) => x.cc === cc);
-    assert.ok(n.responding > 0 && n.bestMs <= 88, `near ${cc}`);
+    assert.ok(n.responding > 0 && n.bestMs <= 88, `near ${cc} ${JSON.stringify(n)}`);
     assert.ok(c.responding < n.responding, `far ${cc} responds less`);
     assert.ok(c.bestMs === null || c.bestMs >= 100, `far ${cc} bestMs ${c.bestMs} is above the floor`);
   }
+});
+
+// I2: a network that resets a port instantly makes servers of many countries «answer» in the same few ms.
+test('same-time answers from several countries on one port are treated as a local reset, not as live servers', async () => {
+  const cc4 = { Germany: 'DE', France: 'FR', Netherlands: 'NL', Italy: 'IT' };
+  const mk = (n, host) => `vless://00000000-0000-4000-8000-${String(n).padStart(12, '0')}@${host}:8443?security=tls&type=tcp#n${n}`;
+  const web = { 'https://r0/Countries/index.json': JSON.stringify({ countries: Object.keys(cc4).map((c) => ({ file: `${c}.txt` })) }) };
+  let n = 100;
+  for (const [name, cc] of Object.entries(cc4)) web[`https://r0/Countries/${name}.txt`] = [0, 1].map((i) => mk(++n, `${cc.toLowerCase()}${i}.example`)).join('\n');
+  const c = { sources: [{ id: 'radikal', kind: 'v2ray-by-country', mirrors: ['https://r0'], index: 'Countries/index.json', pattern: 'Countries/{name}.txt' }] };
+  // las 8 sondas arrancan a la vez y todas «contestan» exactamente 6 ms después: el mismo reinicio local
+  let clock = T0;
+  const fetchFn = async (url) => {
+    if (url in web) return res(web[url]);
+    if (/^https:\/\/[a-z0-9.]+:\d+\/$/.test(url)) { const s = clock; await Promise.resolve(); clock = s + 6; return { type: 'opaque' }; }
+    return res('', 404);
+  };
+  const engine = createEngine({ cfg: c, fetchFn, memory: createMemoryStore(), now: () => clock, post: () => {}, probeTimeoutMs: 20 });
+  await engine.handle({ type: 'init' });
+  const s = engine.getState();
+  assert.equal(s.brain.probed, 8);
+  assert.equal(s.countries.reduce((a, x) => a + x.responding, 0), 0, 'nothing responds: it was the same reset every time');
+  assert.equal(s.brain.responding, 0);
+  assert.ok(s.best.every((b) => b.local.probes.every((p) => p.ms === null)), 'the stored measurements are no-response, not 6 ms');
+});
+
+// I7
+test('repeated «probe» messages are coalesced into one queued cycle', async () => {
+  const web = await makeWeb();
+  const { engine, requests } = setup(web);
+  await engine.handle({ type: 'init' });
+  const opinionFetches = () => requests.filter((u) => u === 'https://o0/opinion.json').length;
+  const before = opinionFetches();
+  await Promise.all([engine.handle({ type: 'probe' }), engine.handle({ type: 'probe' }), engine.handle({ type: 'probe' }), engine.handle({ type: 'probe' })]);
+  assert.equal(opinionFetches() - before, 1, 'four messages, one cycle');
+  await engine.handle({ type: 'probe' });
+  assert.equal(opinionFetches() - before, 2);
+});
+
+test('hidden page: the first cycle probes only the quick batch and downloads no extra lists', async () => {
+  const web = await makeWeb();
+  const { engine, requests } = setup(web);
+  await engine.handle({ type: 'visibility', hidden: true });
+  await engine.handle({ type: 'init' });
+  assert.ok(!requests.includes('https://b0/All.txt'), 'the mixed list waits until the page is visible');
+  const probes = requests.filter((u) => /^https:\/\/[a-z0-9.]+:\d+\/$/.test(u));
+  assert.ok(probes.length > 0 && probes.length <= 30, `${probes.length} probes`);
+});
+
+// I3: the engine hands over enough servers for several different batches of 10
+test('best exposes up to 30 servers so the UI can hand out different batches', async () => {
+  const web = { 'https://r0/Countries/index.json': JSON.stringify({ countries: [{ file: 'Germany.txt' }] }) };
+  web['https://r0/Countries/Germany.txt'] = Array.from({ length: 45 }, (_, i) => link(500 + i, `de${i}.example`)).join('\n');
+  const c = { sources: [{ id: 'radikal', kind: 'v2ray-by-country', mirrors: ['https://r0'], index: 'Countries/index.json', pattern: 'Countries/{name}.txt' }] };
+  const fetchFn = async (url) => (url in web ? res(web[url]) : /^https:\/\/[a-z0-9.]+:\d+\/$/.test(url) ? { type: 'opaque' } : res('', 404));
+  let t = T0;
+  const engine = createEngine({ cfg: c, fetchFn, memory: createMemoryStore(), now: () => (t += 11), post: () => {} });
+  await engine.handle({ type: 'init' });
+  await engine.handle({ type: 'select', cc: 'DE' });
+  const s = engine.getState();
+  assert.equal(s.best.length, 30);
+  assert.equal(new Set(s.best.map((b) => b.fp)).size, 30);
+  assert.equal(s.loadingEff, false);
+});
+
+// I5: a failed fuentes.json download is retried (inside the job first, then by the timer), not abandoned
+test('fuentes.json that fails to load is retried with backoff and then by the timer', async () => {
+  const web = await makeWeb();
+  const armed = [];
+  const timers = { set: (fn, ms) => { armed.push({ fn, ms }); return armed.length; }, clear: () => {} };
+  let calls = 0;
+  let up = false;
+  const getCfg = async () => { calls++; if (!up && calls <= 1) throw new Error('offline'); if (!up) throw new Error('offline'); return cfg; };
+  const fetchFn = async (url) => (url in web ? res(web[url]) : /^https:\/\/[a-z0-9.]+:\d+\/$/.test(url) ? { type: 'opaque' } : res('', 404));
+  let t = T0;
+  const posts = [];
+  const engine = createEngine({ getCfg, fetchFn, memory: createMemoryStore(), now: () => (t += 11), post: (m) => posts.push(m), timers, cfgBackoffMs: 1 });
+  await engine.handle({ type: 'init' });
+  assert.equal(calls, 3, 'three attempts inside the job');
+  assert.equal(engine.getState().phase, 'error');
+  assert.equal(armed.at(-1).ms, 30e3, 'the timer is armed to try again');
+  up = true;
+  armed.at(-1).fn();                                   // salta el temporizador
+  await engine.handle({ type: 'probe' });              // y espera a que termine (se funde con el ciclo en cola)
+  await new Promise((r) => setTimeout(r, 50));
+  const s = engine.getState();
+  assert.ok(s.countries.length >= 4, 'sources loaded once fuentes.json arrived');
+  assert.notEqual(s.phase, 'error');
+});
+
+// D1
+test('server records not touched for 30 days are swept, at most once a day', async () => {
+  const web = await makeWeb();
+  const memory = createMemoryStore();
+  const old = { t: T0 - 40 * 24 * H, ms: 30 };
+  await memory.addProbe('aaaaaaaaaaaaaaaa', old);
+  await memory.addProbe('bbbbbbbbbbbbbbbb', { t: T0 - 2 * 24 * H, ms: 30 });
+  const { engine } = setup(web, { memory });
+  await engine.handle({ type: 'init' });
+  const got = await memory.getRecords(['aaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb']);
+  assert.ok(!got.has('aaaaaaaaaaaaaaaa') && got.has('bbbbbbbbbbbbbbbb'));
+  assert.ok(Number.isFinite(await memory.getPref('sweptAt')));
+  await memory.addProbe('cccccccccccccccc', old);
+  const again = setup(web, { memory });
+  await again.engine.handle({ type: 'init' });
+  assert.ok((await memory.getRecords(['cccccccccccccccc'])).has('cccccccccccccccc'), 'not swept twice in a day');
+});
+
+// D12: a confirmed country is trusted for up to 7 days, not forever
+test('an opinion older than 7 days no longer confirms the country', async () => {
+  const web = await makeWeb();
+  const o = JSON.parse(web['https://o0/opinion.json']);
+  for (const x of Object.values(o.servers)) { x.t = T0 - 8 * 24 * H; x.cc = 'FR'; }   // todos «confirmados» como Francia, pero hace 8 días
+  o.generatedAt = T0 - 8 * 24 * H;
+  web['https://o0/opinion.json'] = JSON.stringify(o);
+  const stale = setup(web);
+  await stale.engine.handle({ type: 'init' });
+  const de = stale.last().countries.find((c) => c.cc === 'DE');
+  assert.equal(de.total, 6, 'servers stay in the country their list says');
+  assert.equal(stale.last().countries.find((c) => c.cc === 'FR').total, 4);
+  assert.equal(stale.last().brain.robotUsable, false);
 });

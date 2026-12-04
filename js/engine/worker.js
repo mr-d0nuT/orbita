@@ -7,10 +7,10 @@
 // worker -> UI: { type:'state', state: EngineState }
 import { fingerprint } from '../shared/links.js';
 import { normalizeCC } from '../shared/geo.js';
-import { scoreServer, summarizeCountry, pickAuto, opinionUsable } from '../shared/score.js';
+import { scoreServer, summarizeCountry, pickAuto, opinionUsable, W } from '../shared/score.js';
 import { detectCensorship } from '../shared/censor.js';
 import { loadSources } from './sources.js';
-import { probeMany, BLOCKED_PORTS } from './probe.js';
+import { probeMany, findLocalRejections, BLOCKED_PORTS } from './probe.js';
 import { minPlausibleMs } from '../shared/latency.js';
 import { openMemory, createMemoryStore } from './memory.js';
 
@@ -18,7 +18,7 @@ const MIN = 60e3;
 const EVERY_VISIBLE = 5 * MIN;
 const EVERY_HIDDEN = 15 * MIN;
 const POST_EVERY_MS = 500;
-const BEST_N = 10;
+const BEST_N = 30;                       // la interfaz reparte lotes de 10 y salta los ya fallidos
 const VPNGATE_N = 20;
 const FIRST_COUNTRIES = 3;               // países cuyos archivos se bajan en el primer pintado
 const DEFAULT_CANDIDATES = ['DE', 'NL', 'FR'];
@@ -32,6 +32,8 @@ const keyOf = (s) => `${s.proto}|${s.host.toLowerCase()}|${s.port}|${s.cred}`;
 const lastT = (v) => v.local.probes.reduce((m, p) => Math.max(m, Number(p.t) || 0), 0);
 const probable = (v) => (v.tls === 'tls' || v.tls === 'reality') && !BLOCKED_PORTS.has(v.port);
 const saveData = () => Boolean(globalThis.navigator?.connection?.saveData);
+// Ahorro de datos o móvil: solo sondeos rápidos y nada de bajar todas las listas.
+const lowData = () => saveData() || globalThis.navigator?.connection?.type === 'cellular';
 
 function mergeResult(prev, r) {
   const { data, ...flat } = r;
@@ -52,8 +54,13 @@ export function keepOrPick(countries, prev, opts) {
   return top.score - cur.score >= Math.max(PICK_MARGIN * Math.abs(cur.score), 5) ? raw : prev;
 }
 
+const SWEEP_EVERY = 24 * 3600e3;          // la memoria de servidores se poda como mucho una vez al día
+const SWEEP_MAX_AGE = 30 * 24 * 3600e3;   // y se borra lo que lleva más de 30 días sin ningún dato nuevo
+const CFG_TRIES = 3;
+const CFG_RETRY_MS = 30e3;                // si fuentes.json sigue sin llegar, se reintenta con el temporizador
+
 export function createEngine({
-  cfg: cfgOpt, getCfg, fetchFn, memory, now = Date.now, post, timers = null, probeTimeoutMs = 4000,
+  cfg: cfgOpt, getCfg, fetchFn, memory, now = Date.now, post, timers = null, probeTimeoutMs = 4000, cfgBackoffMs = 400,
 }) {
   let cfg = cfgOpt ?? null;
   const servers = new Map();           // fp -> ServerView (mutado en sitio)
@@ -89,6 +96,9 @@ export function createEngine({
   let lastError = null;
   const inflight = new Map();
   let timer = null;
+  let queuedFull = null;                // un único ciclo completo en cola: los «probe» repetidos se funden
+  const suspectPorts = new Map();       // puerto -> {lo, hi}: tiempos con los que varios países «respondían» igual: rechazo local
+  const realPorts = new Set();          // puertos donde se vio una respuesta real
 
   let chain = Promise.resolve();
   const enqueue = (fn) => {
@@ -134,13 +144,15 @@ export function createEngine({
 
   // El país de la segunda opinión manda; si no, la etiqueta de la fuente (sin confirmar).
   function refreshViews() {
+    const t = now();
     for (const v of servers.values()) {
       const op = opinion.get(v.fp) ?? null;
-      const confirmed = Boolean(op && op.cc && !op.cdn);
+      const known = Boolean(op) && t - op.t <= W.CONFIRMED_MAX_AGE;      // más viejo de 7 días: ni país ni CDN se dan por confirmados
+      const confirmed = Boolean(known && op.cc && !op.cdn);
       v.opinion = op;
       v.cc = confirmed ? op.cc : v.label;
       v.ccConfirmed = confirmed;
-      v.cdn = op ? op.cdn : false;
+      v.cdn = known ? op.cdn : false;
     }
   }
 
@@ -217,10 +229,11 @@ export function createEngine({
       if (!v.local.probes.length) continue;
       probed++;
       const newest = v.local.probes.reduce((a, b) => ((Number(b.t) || 0) >= (Number(a.t) || 0) ? b : a));
-      if (Number.isFinite(newest.ms)) responding++;
+      if (Number.isFinite(newest.ms) && ctx.now - (Number(newest.t) || 0) <= W.PROBE_MAX_AGE) responding++;
     }
     return {
       phase, updatedAt: dataAge ?? ctx.now, countries, selected, autoPick, best, vpngate, subUrl,
+      loadingEff: Boolean(eff && inflight.has(eff)),
       tor: Object.fromEntries(Object.entries(tor).map(([cc, t]) => [cc, { ...t }])),
       censor: ctx.censor,
       brain: {
@@ -281,11 +294,14 @@ export function createEngine({
   }
 
   // ---------- sondeo ----------
-  const stalest = (a, b) => lastT(a) - lastT(b) || (b.opinion?.ok ? 1 : 0) - (a.opinion?.ok ? 1 : 0);
+  // Primero lo no sospechoso, luego lo menos sondeado; a igualdad, puertos donde ya se vio una respuesta real.
+  const rankProbe = (a, b) => (suspectPorts.has(a.port) - suspectPorts.has(b.port)) || (lastT(a) - lastT(b))
+    || (realPorts.has(b.port) - realPorts.has(a.port)) || ((b.opinion?.ok ? 1 : 0) - (a.opinion?.ok ? 1 : 0));
 
-  function probeQueue(quick) {
+  // since: solo lo que no se ha sondeado desde ese instante (segunda pasada tras bajar más listas).
+  function probeQueue(quick, since = null) {
     const { groups, countries, eff } = derive();
-    const pick = (cc, n) => (groups.get(cc) ?? []).filter(probable).sort(stalest).slice(0, n);
+    const pick = (cc, n) => (groups.get(cc) ?? []).filter((v) => probable(v) && (since == null || lastT(v) < since)).sort(rankProbe).slice(0, n);
     const queue = pick(eff, quick ? PROBE_QUICK : PROBE_FULL.eff);
     if (quick) return queue;
     for (const c of countries) {
@@ -295,23 +311,43 @@ export function createEngine({
     return queue;
   }
 
-  async function probeCycle({ quick = false } = {}) {
-    const queue = probeQueue(quick);
+  async function probeCycle({ quick = false, since = null } = {}) {
+    const queue = probeQueue(quick, since);
     if (!queue.length) return;
     phase = fresh ? 'probing' : 'cache';
     emit();
-    const writes = [];
-    await probeMany(queue, { concurrency: 8, fetchFn, now, timeoutMs: probeTimeoutMs, stop: () => interrupt, floorMs: (s) => minPlausibleMs({ userLoc, userCC }, s.cc) }, (s, r) => {
-      if (r.status === 'skip') return;
-      probeWindow.push(r.status === 'timeout' || r.status === 'blocked');   // un reinicio ultrarrápido también cuenta como señal de censura
-      if (probeWindow.length > PROBE_WINDOW) probeWindow.shift();
-      const rec = { t: now(), ms: r.status === 'ok' ? r.ms : null };
-      s.local.probes.push(rec);
-      if (s.local.probes.length > KEEP) s.local.probes.splice(0, s.local.probes.length - KEEP);
-      writes.push(memory.addProbe(s.fp, rec).catch(() => {}));
-      emit(false);
-    });
-    await Promise.all(writes);
+    if (!quick && since == null) suspectPorts.clear();   // un ciclo completo vuelve a juzgar cada puerto
+    const pending = [];                          // se guardan al final, ya corregidos por la detección de grupos
+    const samples = [];
+    const rejected = new Set();
+    try {
+      await probeMany(queue, { concurrency: 8, fetchFn, now, timeoutMs: probeTimeoutMs, stop: () => interrupt, floorMs: (s) => minPlausibleMs({ userLoc, userCC }, s.cc) }, (s, r) => {
+        if (r.status === 'skip') return;
+        probeWindow.push(r.status === 'timeout' || r.status === 'blocked');   // un reinicio ultrarrápido también cuenta como señal de censura
+        if (probeWindow.length > PROBE_WINDOW) probeWindow.shift();
+        const rec = { t: now(), ms: r.status === 'ok' ? r.ms : null };
+        s.local.probes.push(rec);
+        if (s.local.probes.length > KEEP) s.local.probes.splice(0, s.local.probes.length - KEEP);
+        pending.push({ fp: s.fp, rec });
+        const sus = r.status === 'ok' ? suspectPorts.get(s.port) : null;
+        if (sus && r.ms >= sus.lo && r.ms <= sus.hi) {         // ya se juzgó este puerto: mismo tiempo = mismo reinicio
+          rec.ms = null; probeWindow.push(true);
+        } else if (r.status === 'ok') {
+          samples.push({ port: s.port, cc: s.cc, ms: r.ms, rec });
+          // muchos «ok» de países distintos con el mismo tiempo en un puerto raro = el mismo rechazo local
+          for (const x of findLocalRejections(samples)) {
+            if (rejected.has(x)) continue;
+            rejected.add(x); x.rec.ms = null; probeWindow.push(true);
+            const cur = suspectPorts.get(x.port);
+            suspectPorts.set(x.port, { lo: Math.min(cur?.lo ?? Infinity, x.ms - 2), hi: Math.max(cur?.hi ?? -Infinity, x.ms + 2) });
+          }
+        }
+        emit(false);
+      });
+    } finally {
+      for (const x of samples) if (!rejected.has(x)) realPorts.add(x.port);
+      await Promise.all(pending.map((p) => memory.addProbe(p.fp, p.rec).catch(() => {})));
+    }
     lastProbeAt = now();
   }
 
@@ -321,9 +357,17 @@ export function createEngine({
   }
 
   // Sondear primero el país efectivo, luego bajar el resto y sondear lo nuevo poco a poco.
+  // Escondida o con datos limitados: solo el sondeo rápido, sin bajar el resto de listas.
+  // Visible: una pasada, bajar lo que falta y sondear solo lo nuevo (no una segunda tanda de 600).
   async function work() {
-    await probeCycle();
-    if (!interrupt) { await backgroundLoad(); await probeCycle(); }
+    const light = hidden || lowData();
+    const since = now();
+    await probeCycle({ quick: light });
+    if (!interrupt && !light) {
+      const before = servers.size;
+      await backgroundLoad();
+      if (servers.size > before) await probeCycle({ since });
+    }
     wantsFull = interrupt;
   }
 
@@ -332,7 +376,7 @@ export function createEngine({
     lastError = null;
     try { await fn(); } catch (e) { lastError = String(e?.message ?? e).slice(0, 120) || 'error'; }
     try { settle(); } catch { /* post roto: nada que hacer */ }
-    arm(wantsFull ? 5000 : undefined);
+    arm(wantsFull ? 5000 : !inited ? CFG_RETRY_MS : undefined);
   }
 
   async function fullCycle() {
@@ -351,16 +395,41 @@ export function createEngine({
     await probeCycle({ quick: true });
   }
 
+  // Sin fuentes.json todavía (primer arranque sin red) el ciclo es la propia inicialización: se reintenta sola.
+  function requestFull() {
+    if (!queuedFull) queuedFull = enqueue(() => { queuedFull = null; return job(inited ? fullCycle : init); });
+    return queuedFull;
+  }
+
   function arm(ms = hidden ? EVERY_HIDDEN : EVERY_VISIBLE) {
     if (!timers) return;
     if (timer !== null) timers.clear(timer);
-    timer = timers.set(() => { timer = null; enqueue(() => job(fullCycle)); }, ms);
+    timer = timers.set(() => { timer = null; requestFull(); }, ms);
+  }
+
+  // fuentes.json: varios intentos con espera creciente; si no llega, el error sale al estado y el temporizador lo reintenta.
+  async function ensureCfg() {
+    for (let i = 0; !cfg && i < CFG_TRIES; i++) {
+      try { cfg = await getCfg(); } catch (e) {
+        if (i === CFG_TRIES - 1) throw e;
+        await new Promise((r) => setTimeout(r, cfgBackoffMs * 2 ** i));
+      }
+    }
+  }
+
+  async function sweepMemory() {
+    try {
+      const last = await memory.getPref('sweptAt');
+      if (Number.isFinite(last) && now() - last < SWEEP_EVERY) return;
+      await memory.pruneServers(now() - SWEEP_MAX_AGE);
+      await pref('sweptAt', now());
+    } catch { /* sin memoria o sin poda: no pasa nada */ }
   }
 
   async function init() {
     if (inited) return;
+    await ensureCfg();
     inited = true;
-    cfg = cfg ?? await getCfg();
     try {
       if (!selectedTouched) {
         const s = await memory.getPref('selected');
@@ -375,6 +444,7 @@ export function createEngine({
     phase = 'fetching';
     emit();
     await fetchSmall();
+    await sweepMemory();
     if (servers.size === 0) return;
     emit();
     await work();
@@ -387,7 +457,7 @@ export function createEngine({
   function handle(msg) {
     switch (msg?.type) {
       case 'init': return enqueue(() => job(init));
-      case 'probe': return inited ? enqueue(() => job(fullCycle)) : Promise.resolve();
+      case 'probe': return inited ? requestFull() : Promise.resolve();
       case 'select': {
         const cc = msg.cc === 'AUTO' ? 'AUTO' : normalizeCC(String(msg.cc ?? ''));
         if (!cc) return Promise.resolve();
@@ -396,8 +466,9 @@ export function createEngine({
         pref('selected', cc);
         if (!inited) return Promise.resolve();
         interrupt = true;
+        const loading = early();               // antes de emitir: el estado ya dice «cargando» este país
         emit();
-        return Promise.all([early(), enqueue(() => job(quickJob))]);
+        return Promise.all([loading, enqueue(() => job(quickJob))]);
       }
       case 'exit': {
         const prev = derive().eff;
@@ -405,8 +476,8 @@ export function createEngine({
         const l = msg.loc;
         userLoc = Array.isArray(l) && l.length === 2 && l.every(Number.isFinite) ? [l[0], l[1]] : null;
         if (!inited) return Promise.resolve();
+        if (derive().eff !== prev) { interrupt = true; const loading = early(); emit(); return Promise.all([loading, enqueue(() => job(quickJob))]); }
         emit();
-        if (derive().eff !== prev) { interrupt = true; return Promise.all([early(), enqueue(() => job(quickJob))]); }
         return Promise.resolve();
       }
       case 'visibility':
@@ -450,7 +521,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlob
   const memory = new Proxy({}, { get: (_, k) => async (...a) => (await ready)[k](...a) });
   const getCfg = async () => {
     try {
-      const r = await fetch(new URL('../../fuentes.json', import.meta.url));
+      const r = await fetch(new URL('../../fuentes.json', import.meta.url), { referrerPolicy: 'no-referrer' });
       if (r.ok) { const j = await r.json(); memory.setPref('cfg', j); return j; }
     } catch { /* offline: se usa la copia guardada */ }
     const saved = await memory.getPref('cfg');

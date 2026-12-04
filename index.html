@@ -2,6 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F3F1EC" media="(prefers-color-scheme: light)">
@@ -168,7 +169,7 @@
   </div>
 </div>
 
-<script type="module" src="js/app/main.js?v=4"></script>
+<script type="module" src="js/app/main.js?v=5"></script>
 <!-- ===== dOnuT badge · mr_d0nuT ===== -->
 <script>
 /* Distintivo de autoría de mr_d0nuT: botón flotante con el dónut que abre
@@ -257,6 +258,13 @@
       existing.style.cursor = 'pointer';
       existing.title = 'mr_d0nuT';
       existing.addEventListener('click', function () { show(true); });
+      // enfocable con teclado: Intro o Espacio lo abren como el clic
+      existing.tabIndex = 0;
+      existing.setAttribute('role', 'button');
+      existing.setAttribute('aria-label', 'Acerca de mr_d0nuT');
+      existing.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(true); }
+      });
     } else {
       document.body.appendChild(badge);
       badge.addEventListener('click', function () { show(true); });

@@ -99,7 +99,7 @@ test('loadSources falls back to the local cache when the network fails', async (
 
 test('loadSources reads opinion files and onionoo defensively', async () => {
   const op = { schema: 1, generatedAt: 1000, servers: { '0123456789abcdef': { ok: true, cc: 'de', cdn: false, ms: 50, mbps: null, okRate: 2, video: { netflix: 'full', youtube: true }, t: 900 }, '__proto__': { ok: true }, bad: { ok: true }, '1111111111111111': 'x' } };
-  const vg = [{ id: 'a1', host: 'h', ip: '1.2.3.4', cc: 'JP', mbps: 80, sessions: 1, uptimeMs: 5, logType: 'x', proto: 'tcp', port: 443 }, { id: '../evil', cc: 'JP' }, 'junk'];
+  const vg = { schema: 1, generatedAt: Date.now() - 3600e3, servers: [{ id: 'a1', host: 'h', ip: '203.0.113.4', cc: 'JP', mbps: 80, sessions: 1, uptimeMs: 5, logType: 'x', proto: 'tcp', port: 443 }, { id: '../evil', cc: 'JP' }, 'junk'] };
   const tor = { relays: [{ country: 'de', exit_probability: 0.25 }, { country: 'de', exit_probability: 0.5 }, { country: 'zz', exit_probability: 1 }, {}] };
   const files = {
     'https://o1/opinion.json': JSON.stringify(op), 'https://o1/vpngate.json': JSON.stringify(vg), 'https://o1/status.json': '{"degraded":false}',
@@ -140,7 +140,7 @@ test('conditional requests: a 304 keeps the cached text and refreshes its save t
     return res(body, { etag: '"v1"' });
   };
   const wanted = { countries: [], mixed: false };
-  const opts = { fetchFn, memory, wanted, now: () => (clock += 10), conditional: true };
+  const opts = { fetchFn, memory, wanted, now: () => (clock += 2 * 3600e3), conditional: true };
   await loadSources(c, opts);
   const [r] = await loadSources(c, opts);
   assert.deepEqual(sent, [null, '"v1"']);
@@ -151,9 +151,49 @@ test('conditional requests: a 304 keeps the cached text and refreshes its save t
   const kept = await memory.getList('onionoo:details');
   assert.equal(kept.text, body);
   assert.equal(kept.etag, '"v1"');
-  assert.equal(kept.t, 120, 'save time refreshed');
+  assert.equal(kept.t, 100 + 6 * 3600e3, 'save time refreshed');
   // not sent unless asked for (browsers would preflight it and raw.githubusercontent answers 403)
   sent.length = 0;
   await loadSources(c, { ...opts, conditional: false });
   assert.deepEqual(sent, [null]);
+});
+
+test('sanitizeVpngate: robot document shape, bare list, and 26 h age limit', async () => {
+  const { sanitizeVpngate } = await import('../js/engine/sources.js');
+  const row = { id: 'a1', host: 'a1.example.com', ip: '203.0.113.4', cc: 'JP', mbps: 80, sessions: 1, uptimeMs: 5, logType: 'x', proto: 'tcp', port: 443 };
+  const now = 1_800_000_000_000;
+  assert.equal(sanitizeVpngate({ schema: 1, generatedAt: now - 3600e3, servers: [row] }, { now }).length, 1);
+  assert.equal(sanitizeVpngate([row]).length, 1);                                         // formato antiguo
+  assert.deepEqual(sanitizeVpngate({ schema: 1, generatedAt: now - 27 * 3600e3, servers: [row] }, { now }), []);
+  assert.deepEqual(sanitizeVpngate({ schema: 1, servers: [row] }, { now }), []);           // sin fecha: no se fía
+  assert.deepEqual(sanitizeVpngate(null, { now }), []);
+  assert.deepEqual(sanitizeVpngate({ servers: 'x' }, { now }), []);
+});
+
+test('opinion files are revalidated (no-cache) and no request leaks a referrer', async () => {
+  const seen = [];
+  const body = { 'https://o/opinion.json': JSON.stringify({ schema: 1, generatedAt: 5, servers: {} }), 'https://o/vpngate.json': '{}', 'https://o/status.json': '{}' };
+  const fetchFn = async (u, init) => { seen.push([u, init]); return res(body[u] ?? '', { status: u in body ? 200 : 404 }); };
+  const cfg = { sources: [{ id: 'opinion', kind: 'opinion', mirrors: ['https://o'], files: ['opinion.json', 'vpngate.json', 'status.json'] }] };
+  await loadSources(cfg, { fetchFn, memory: createMemoryStore(), wanted: { countries: [], mixed: false } });
+  assert.equal(seen.length, 3);
+  for (const [, init] of seen) { assert.equal(init.cache, 'no-cache'); assert.equal(init.referrerPolicy, 'no-referrer'); assert.equal(init.credentials, 'omit'); }
+});
+
+test('Onionoo is requested at most once an hour', async () => {
+  let calls = 0;
+  const fetchFn = async () => { calls++; return res(JSON.stringify({ relays: [{ country: 'de', exit_probability: 0.5 }] })); };
+  const cfg = { sources: [{ id: 'onionoo', kind: 'onionoo', mirrors: ['https://tor/x'] }] };
+  const memory = createMemoryStore();
+  let t = 1_800_000_000_000;
+  const run = () => loadSources(cfg, { fetchFn, memory, now: () => t, wanted: { countries: [], mixed: false } });
+  const a = (await run())[0];
+  assert.equal(calls, 1); assert.equal(a.reusedAt, undefined);
+  t += 20 * 60e3;
+  const b = (await run())[0];
+  assert.equal(calls, 1); assert.equal(b.ok, true); assert.equal(b.fromCache, false); assert.equal(b.reusedAt, 1_800_000_000_000);
+  assert.deepEqual(b.data.tor, { DE: { exits: 1, exitProb: 0.5 } });
+  t += 41 * 60e3;
+  await run();
+  assert.equal(calls, 2);
 });

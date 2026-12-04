@@ -82,3 +82,26 @@ test('probeServer: a response faster than the physics floor is blocked, not a la
   assert.deepEqual(await probeServer(srv(), { fetchFn, now: slow(7), floorMs: 5 }), { status: 'ok', ms: 7 });
   assert.deepEqual(await probeServer(srv({ cc: 'NO' }), { fetchFn, now: slow(7), floorMs: (s) => (s.cc === 'NO' ? 10 : 0) }), { status: 'blocked', ms: null });
 });
+
+test('findLocalRejections: same-time «ok» from several countries on an odd port is one local reset', async () => {
+  const { findLocalRejections } = await import('../js/engine/probe.js');
+  const mk = (port, cc, ms) => ({ port, cc, ms });
+  const reset = ['FR', 'NL', 'DE', 'IT', 'BE', 'FR'].map((cc, i) => mk(8443, cc, 5 + (i % 3)));
+  const real = [mk(8443, 'JP', 210), mk(8443, 'US', 120), mk(8443, 'DE', 31)];
+  const bad = findLocalRejections([...reset, ...real]);
+  assert.equal(bad.size, 6);
+  assert.ok(reset.every((x) => bad.has(x)) && real.every((x) => !bad.has(x)));
+  // port 443 is never judged (a CDN really answers alike from many «countries»)
+  assert.equal(findLocalRejections(reset.map((x) => mk(443, x.cc, x.ms))).size, 0);
+  // one country only, too few, or spread out: not a cluster
+  assert.equal(findLocalRejections(reset.map((x) => mk(8443, 'FR', x.ms))).size, 0);
+  assert.equal(findLocalRejections(reset.slice(0, 4)).size, 0);
+  assert.equal(findLocalRejections(['FR', 'NL', 'DE', 'IT', 'BE', 'FR'].map((cc, i) => mk(8443, cc, 12 + i * 8))).size, 0);
+});
+
+test('probeServer aborts the request as soon as it has an outcome', async () => {
+  let signal;
+  const fetchFn = async (_u, init) => { signal = init.signal; return { type: 'opaque' }; };
+  await probeServer(srv(), { fetchFn, now: stepNow(), floorMs: 0 });
+  assert.equal(signal.aborted, true);
+});

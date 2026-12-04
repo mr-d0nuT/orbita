@@ -43,6 +43,47 @@ function splitHostPort(hp) {
   return { host, port: Number(m[2]) };
 }
 
+// ---- hosts: un servidor «público» tiene que ser una IP pública o un nombre DNS válido ----
+// Una fuente hostil podría apuntar al router, a la red local o a algo interno del propio dispositivo.
+function v4num(h) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return null;
+  const p = m.slice(1).map(Number);
+  return p.some((n) => n > 255) ? null : ((p[0] * 256 + p[1]) * 256 + p[2]) * 256 + p[3];
+}
+const inV4 = (n, base, bits) => { const b = v4num(base); const size = 2 ** (32 - bits); return n >= b && n < b + size; };
+function publicV4(n) {
+  return !(inV4(n, '0.0.0.0', 8) || inV4(n, '10.0.0.0', 8) || inV4(n, '100.64.0.0', 10) || inV4(n, '127.0.0.0', 8)
+    || inV4(n, '169.254.0.0', 16) || inV4(n, '172.16.0.0', 12) || inV4(n, '192.0.0.0', 24) || inV4(n, '192.168.0.0', 16)
+    || inV4(n, '198.18.0.0', 15) || inV4(n, '224.0.0.0', 4) || inV4(n, '240.0.0.0', 4));
+}
+function publicV6(h) {
+  const a = h.toLowerCase();
+  if (a.length > 45 || !/^[0-9a-f:.]+$/.test(a) || !a.includes(':') || a.includes(':::')) return false;
+  if (a === '::' || a === '::1') return false;
+  const mapped = /^(?:0{0,4}:){0,5}:?(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a);   // ::ffff:10.0.0.1 y similares
+  if (mapped) { const n = v4num(mapped[1]); return n != null && publicV4(n); }
+  const first = a.startsWith(':') ? 0 : parseInt(a.split(':')[0] || '0', 16);
+  if (!Number.isFinite(first)) return false;
+  if ((first & 0xfe00) === 0xfc00) return false;   // fc00::/7 local única
+  if ((first & 0xffc0) === 0xfe80) return false;   // fe80::/10 enlace local
+  if ((first & 0xff00) === 0xff00) return false;   // ff00::/8 multidifusión
+  return true;
+}
+const LOCAL_TLD = /\.(?:local|localhost|localdomain|internal|intranet|lan|home|corp|arpa)$/i;
+const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+// true si `host` es una IP pública o un nombre DNS válido y no local. Exportada: la usan el motor y el robot.
+export function isPublicHost(host) {
+  if (typeof host !== 'string' || !host || host.length > 253) return false;
+  if (host.includes(':')) return publicV6(host);
+  if (/^[\d.]+$/.test(host)) { const n = v4num(host); return n != null && publicV4(n); }
+  const labels = host.replace(/\.$/, '').split('.');
+  if (labels.length < 2 || !labels.every((l) => LABEL.test(l))) return false;
+  if (/^(?:\d+|0x[0-9a-f]+)$/i.test(labels.at(-1))) return false;        // 0x7f.1, 2130706433…: IP disfrazada
+  return !LOCAL_TLD.test(host);
+}
+
 function make(fields) {
   return {
     sni: null, transport: 'tcp', path: null, hostHeader: null, params: {}, ...fields,
@@ -142,9 +183,8 @@ export function parseLink(line) {
   let proto = m[1].toLowerCase();
   if (proto === 'hy2') proto = 'hysteria2';
   if (!PROTOS.has(proto)) return null;
-  if (proto === 'vmess') return parseVmess(s);
-  if (proto === 'ss') return parseSs(s);
-  return parseUrlLike(s, proto);
+  const link = proto === 'vmess' ? parseVmess(s) : proto === 'ss' ? parseSs(s) : parseUrlLike(s, proto);
+  return link && isPublicHost(link.host) ? link : null;
 }
 
 export function renameLink(raw, name) {

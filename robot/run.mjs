@@ -1,6 +1,6 @@
 // Robot de apoyo: descarga fuentes, prueba túneles reales con sing-box y publica veredictos.
 //   node robot/run.mjs --out out --prev prev [--dry] [--budget 15] [--singbox sing-box]
-// --dry: solo fuentes y VPN Gate, sin pruebas TCP, sin sing-box ni túneles.
+// --dry: fuentes, selección y VPN Gate; cuenta cuántas comprobaciones TCP haría, pero no abre ninguna ni usa sing-box.
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
@@ -8,12 +8,15 @@ import os from 'node:os';
 import { spawn, execFile } from 'node:child_process';
 import { parseList, fingerprint } from '../js/shared/links.js';
 import { normalizeCC } from '../js/shared/geo.js';
-import { parseVpnGateCsv, isCloudflareIp } from './vpngate.mjs';
+import { parseVpnGateCsv, isCloudflareIp, buildVpnGateDoc } from './vpngate.mjs';
 import { mergeHistory, buildOpinion, shouldPublish } from './publish.mjs';
 import { toOutbound, buildConfig, bisectValid } from './singbox.mjs';
 import { testThrough, speedThrough, videoThrough, pool } from './tester.mjs';
+import { selectCandidates } from './select.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const SPEED_PER_COUNTRY = 2;
+const SPEED_BYTES = 2_000_000;
 const VPNGATE_URL = 'https://www.vpngate.net/api/iphone/';
 const CF_FALLBACK = [
   '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18',
@@ -161,17 +164,13 @@ async function doVpnGate({ out, prev, dry, now }) {
     const rows = parseVpnGateCsv(await fetchText(VPNGATE_URL, 60000));
     const usable = rows.filter((r) => /^[\w.-]+$/.test(r.id));
     const reach = dry ? usable.map(() => null)
-      : await pool(usable, 300, (r) => (r.proto === 'tcp' ? tcpOpen(r.ip, r.port) : null));
-    const servers = [];
-    usable.forEach((r, i) => {
-      if (reach[i] === false) return;
-      const { ovpn, ...pub } = r;
-      servers.push({ ...pub, tcp: reach[i] });
-      fs.mkdirSync(path.join(out, 'ovpn'), { recursive: true });
-      fs.writeFileSync(path.join(out, 'ovpn', `${r.id}.ovpn`), ovpn);
-    });
-    if (servers.length === 0) throw new Error('lista vacía');
-    writeJson(path.join(out, 'vpngate.json'), { schema: 1, generatedAt: now, servers });
+      : await pool(usable, 50, (r) => (r.proto === 'tcp' ? tcpOpen(r.ip, r.port) : null));
+    const { doc, ovpn } = buildVpnGateDoc(usable, reach, now);
+    if (doc.servers.length === 0) throw new Error('lista vacía');
+    fs.mkdirSync(path.join(out, 'ovpn'), { recursive: true });
+    for (const [id, text] of Object.entries(ovpn)) fs.writeFileSync(path.join(out, 'ovpn', `${id}.ovpn`), text);
+    writeJson(path.join(out, 'vpngate.json'), doc);
+    const servers = doc.servers;
     return servers.length;
   } catch (e) {
     log(`VPN Gate: ${e.message}; se conserva la última lista`);
@@ -190,7 +189,7 @@ async function main() {
   const now = t0;
   fs.rmSync(a.out, { recursive: true, force: true });
   fs.mkdirSync(a.out, { recursive: true });
-  const status = { generatedAt: new Date(t0).toISOString(), durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: false };
+  const status = { generatedAt: t0, durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: false };
   const finish = () => {
     status.durationS = Math.round((Date.now() - t0) / 1000);
     writeJson(path.join(a.out, 'status.json'), status);
@@ -218,8 +217,6 @@ async function main() {
   const vg = await doVpnGate({ out: a.out, prev: a.prev, dry: a.dry, now });
   status.vpngate = vg;
 
-  if (a.dry) { status.dry = true; finish(); return; }
-
   const prevHistory = readJson(path.join(a.prev, 'history.json'), {});
   const prevOpinion = readJson(path.join(a.prev, 'opinion.json'), { servers: {} });
   const prevWorking = Object.values(prevOpinion.servers ?? {}).filter((s) => s.ok).length;
@@ -235,32 +232,24 @@ async function main() {
   const history = { ...prevHistory };
   if (status.sources.every((s) => s.ok)) for (const fp of Object.keys(history)) if (!cand.has(fp)) delete history[fp];
 
-  // 3. Filtro TCP (hysteria2 va por UDP: no se puede probar así)
-  const entries = [...cand.entries()];
-  const tcp = await pool(entries, 300, ([, c]) => (c.server.proto === 'hysteria2' ? true : tcpOpen(c.server.host, c.server.port)));
-  const attempted = []; // { fp, ok, ... } todo lo intentado, para el historial
-  const live = [];
-  entries.forEach(([fp, c], i) => {
-    if (tcp[i]) live.push({ fp, ...c });
-    else if (history[fp] !== undefined) attempted.push({ fp, ok: false, cc: null, cdn: false, ms: null, mbps: null, video: { netflix: null, youtube: null } });
-  });
-  log(`TCP: ${live.length}/${entries.length} responden`);
-
-  // 4. Candidatos: historial primero, luego 25 por país y una muestra rotatoria sin país
+  // 3. Candidatos primero (historial + 25 por país + 300 rotatorios) y solo a esos, la comprobación TCP:
+  //    antes se abrían ~10 000 conexiones a servidores ajenos, que desde fuera parece un escaneo de puertos.
   const hour = Math.floor(t0 / 3600000);
-  const rot = (fp) => Number((BigInt('0x' + fp) + BigInt(hour) * 2654435761n) % 4294967296n);
-  live.sort((x, y) => rot(x.fp) - rot(y.fp));
-  const chosen = live.filter((c) => history[c.fp] !== undefined);
-  const perCountry = new Map();
-  let unlabeled = 0;
-  for (const c of live) {
-    if (history[c.fp] !== undefined) continue;
-    if (c.label) {
-      const n = perCountry.get(c.label) ?? 0;
-      if (n < 25) { perCountry.set(c.label, n + 1); chosen.push(c); }
-    } else if (unlabeled < 300) { unlabeled++; chosen.push(c); }
-  }
-  log(`a probar en túnel: ${chosen.length}`);
+  const picked = selectCandidates([...cand.entries()], history, { hour });
+  status.candidates = cand.size;
+  status.tcpChecks = picked.filter((c) => c.server.proto !== 'hysteria2').length;
+  log(`candidatos únicos: ${cand.size}; seleccionados: ${picked.length}; comprobaciones TCP previstas: ${status.tcpChecks}`);
+  if (a.dry) { status.dry = true; finish(); return; }
+
+  // hysteria2 va por UDP: no se puede probar así
+  const tcp = await pool(picked, 100, (c) => (c.server.proto === 'hysteria2' ? true : tcpOpen(c.server.host, c.server.port)));
+  const attempted = []; // { fp, ok, ... } todo lo intentado, para el historial
+  const chosen = [];
+  picked.forEach((c, i) => {
+    if (tcp[i]) chosen.push(c);
+    else if (history[c.fp] !== undefined) attempted.push({ fp: c.fp, ok: false, cc: null, cdn: false, ms: null, mbps: null, video: { netflix: null, youtube: null } });
+  });
+  log(`TCP: ${chosen.length}/${picked.length} responden; a probar en túnel: ${chosen.length}`);
 
   // 5. Túneles en lotes de 200
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orbita-'));
@@ -284,7 +273,7 @@ async function main() {
     for (const [fp] of byFp) if (!results.has(fp)) results.set(fp, { fp, ok: false, cc: null, cdn: false, ms: null, mbps: null, video: { ...empty } });
   }
 
-  // 6. Velocidad (5 mejores por país) y vídeo (los que superan 5 Mbit/s)
+  // 6. Velocidad (los 2 mejores por país, 2 MB cada uno) y vídeo (los que superan 5 Mbit/s)
   const labelOf = new Map(chosen.map((c) => [c.fp, c.label]));
   const okRes = [...results.values()].filter((r) => r.ok);
   const top = [];
@@ -292,13 +281,13 @@ async function main() {
   for (const r of okRes.sort((x, y) => x.ms - y.ms)) {
     const cc = r.cc ?? labelOf.get(r.fp) ?? '??';
     const g = groups.get(cc) ?? [];
-    if (g.length < 5) { g.push(r); groups.set(cc, g); top.push(r); }
+    if (g.length < SPEED_PER_COUNTRY) { g.push(r); groups.set(cc, g); top.push(r); }
   }
   if (top.length && left() > 90000) {
     const servers = top.map((r) => cand.get(r.fp).server);
     await withSingbox(servers, opts, async (ps) => {
       const speedItems = top.filter((r) => ps.has(r.fp));
-      await pool(speedItems, 10, async (r) => { if (left() > 30000) r.mbps = await speedThrough(ps.get(r.fp), 5_000_000); });
+      await pool(speedItems, 10, async (r) => { if (left() > 30000) r.mbps = await speedThrough(ps.get(r.fp), SPEED_BYTES); });
       const fast = speedItems.filter((r) => r.mbps != null && r.mbps > 5);
       await pool(fast, 10, async (r) => { if (left() > 15000) r.video = await videoThrough(ps.get(r.fp)); });
     }).catch((e) => log(`velocidad/vídeo falló: ${e.message}`));
@@ -324,7 +313,7 @@ main().catch((e) => {
     const a = args(process.argv.slice(2));
     fs.mkdirSync(a.out, { recursive: true });
     carryForward(a.prev, a.out, ['opinion.json', 'history.json', 'vpngate.json', 'ovpn']);
-    writeJson(path.join(a.out, 'status.json'), { generatedAt: new Date().toISOString(), durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: true, error: String(e.message ?? e) });
+    writeJson(path.join(a.out, 'status.json'), { generatedAt: Date.now(), durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: true, error: String(e.message ?? e) });
   } catch { /* nada más que hacer */ }
   process.exit(0);
 });

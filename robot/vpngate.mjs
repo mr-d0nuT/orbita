@@ -4,6 +4,8 @@
 // TotalUsers,TotalTraffic,LogType,Operator,Message,OpenVPN_ConfigData_Base64
 // Operator/Message son texto libre (pueden llevar comas), así que se toman las 12 primeras
 // columnas desde el principio y la configuración desde el final.
+import { isPublicHost } from '../js/shared/links.js';
+
 // Directivas de OpenVPN que ejecutan código o abren puertas en el cliente: la configuración entera se descarta.
 const DANGEROUS = /^\s*(script-security|up|down|route-up|route-pre-down|ipchange|learn-address|client-connect|client-disconnect|tls-verify|auth-user-pass-verify|plugin|setenv|management|dev-node|config|push)\b/im;
 
@@ -21,7 +23,7 @@ export function parseVpnGateCsv(text) {
     const proto = /^\s*proto\s+(tcp|udp)/im.exec(ovpn)?.[1].toLowerCase();
     const remote = /^\s*remote\s+\S+\s+(\d+)/im.exec(ovpn);
     const port = remote ? Number(remote[1]) : NaN;
-    if (!proto || !Number.isInteger(port) || !f[0]) continue;
+    if (!proto || !Number.isInteger(port) || !f[0] || !isPublicHost(f[1].trim())) continue;   // IP privada o inválida: no es un servidor público
     out.push({
       id: f[0],
       host: `${f[0]}.opengw.net`,
@@ -58,4 +60,18 @@ export function isCloudflareIp(ip, cidrs) {
     const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
     return ((n & mask) >>> 0) === ((b & mask) >>> 0);
   });
+}
+
+// Documento publicado en la rama data: { schema, generatedAt (ms), servers[] } y, aparte, un .ovpn por id.
+// reach[i] === false descarta la fila; null = sin comprobar (modo --dry o UDP). Puro: lo usa run.mjs y el test de contrato.
+export function buildVpnGateDoc(rows, reach, now) {
+  const servers = [];
+  const ovpn = {};
+  rows.forEach((r, i) => {
+    if (!/^[\w.-]+$/.test(r.id) || reach?.[i] === false) return;
+    const { ovpn: text, ...pub } = r;
+    servers.push({ ...pub, tcp: reach?.[i] ?? null });
+    ovpn[r.id] = text;
+  });
+  return { doc: { schema: 1, generatedAt: now, servers }, ovpn };
 }

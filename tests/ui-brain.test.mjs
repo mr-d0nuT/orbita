@@ -22,7 +22,10 @@ test('factors explain what counts, in the order of the score', () => {
 });
 
 test('factors: a wrong-country record and a stale opinion', () => {
-  const f = factors(srv({ local: { probes: [], verified: [{ t: now - 10, cc: 'FR', ok: false }] }, opinion: { t: now - 99e6, ok: true } }), { now, censor: true });
+  const f = factors(srv({ local: { probes: [], verified: [{ t: now - 10, cc: 'FR', ok: false }] }, opinion: { t: now - 99e7, ok: true } }), { now, censor: true });
+  const aged = factors(srv({ opinion: { t: now - 12 * 3600e3, ok: true, cc: 'DE' } }), { now, censor: false }).find((x) => /robot/.test(x.text));
+  assert.match(aged.text, /de hace 12 h, pesa \d+ %/);
+  assert.ok(aged.pts > 0 && aged.pts < 120);
   assert.ok(f[0].pts < 0);
   assert.ok(!f.some((x) => /robot/.test(x.text)));
   assert.match(f.at(-1).text, /modo censura/);
