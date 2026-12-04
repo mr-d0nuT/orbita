@@ -15,12 +15,35 @@ function walk(dir) {
 }
 
 test('service worker cache name and shell completeness', () => {
-  assert.match(sw, /const CACHE = 'orbita-v\d+';/);
+  assert.match(sw, /const CACHE = 'orbita-[0-9a-f]{12}';/);
   for (const f of SHELL) if (f !== './') assert.ok(existsSync(join(root, f)), `missing shell file ${f}`);
   const need = [...walk('js'), ...walk('css'), ...walk('icons'), 'index.html', 'manifest.webmanifest',
     'vendor/d3-geo/d3-geo.js', 'vendor/d3-array/d3-array.js', 'vendor/topojson-client/topojson-client.js', 'vendor/world-atlas/countries-110m.json']
     .map((f) => relative(root, join(root, f)));
   for (const f of need) assert.ok(SHELL.includes(f), `${f} is not precached`);
+});
+
+test('sw.js carries the hash of the shell: it fails when a shell file changed and sw.js was not regenerated', async () => {
+  const { expectedSw } = await import('../scripts/sw-hash.mjs');
+  assert.equal(readFileSync(join(root, 'sw.js'), 'utf8'), expectedSw(root), 'sw.js is stale: run  node scripts/sw-hash.mjs');
+});
+
+test('the hash changes with file contents and with the file list', async () => {
+  const { shellHash, shellFiles } = await import('../scripts/sw-hash.mjs');
+  const { mkdtempSync, cpSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const tmp = mkdtempSync(join(tmpdir(), 'orbita-sw-'));
+  try {
+    for (const d of ['css', 'icons', 'js', 'vendor']) cpSync(join(root, d), join(tmp, d), { recursive: true });
+    for (const f of ['index.html', 'manifest.webmanifest']) cpSync(join(root, f), join(tmp, f));
+    const a = shellHash(shellFiles(tmp), tmp);
+    assert.equal(a, shellHash(shellFiles(root), root), 'same files, same hash anywhere');
+    writeFileSync(join(tmp, 'css/app.css'), readFileSync(join(tmp, 'css/app.css'), 'utf8') + '\n/* x */');
+    const b = shellHash(shellFiles(tmp), tmp);
+    assert.notEqual(a, b, 'content change');
+    writeFileSync(join(tmp, 'js/new-module.js'), 'export {};');
+    assert.notEqual(b, shellHash(shellFiles(tmp), tmp), 'new file');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test('service worker never caches data or sources', () => {
