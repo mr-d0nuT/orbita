@@ -34,3 +34,14 @@ test('the selection rotates every hour', () => {
   assert.ok([...a].some((x) => !b.has(x)), 'a different slice next hour');
   assert.deepEqual([...selectCandidates(entries, {}, { hour: 1 }).map((c) => c.fp)], [...a], 'same hour, same slice');
 });
+
+test('history over the cap keeps the most recent oks first, all-zero entries last', () => {
+  const entries = Array.from({ length: 10 }, (_, i) => mk(i + 1, null));
+  const history = {
+    [fp(1)]: '000000', [fp(2)]: '1000', [fp(3)]: '0001', [fp(4)]: '0100', [fp(5)]: '0010', [fp(6)]: '000000000000000001000000000000', [fp(7)]: '1',
+  };
+  const got = selectCandidates(entries, history, { maxHistory: 4, unlabeled: 0 }).map((c) => c.fp);
+  assert.deepEqual(got.slice(0, 4).sort(), [fp(3), fp(7), fp(5), fp(4)].sort());
+  assert.deepEqual(got.slice(0, 2).sort(), [fp(3), fp(7)].sort(), 'ok in the latest run goes first');
+  assert.ok(!got.includes(fp(1)) && !got.includes(fp(2)) && !got.includes(fp(6)));
+});

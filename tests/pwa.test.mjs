@@ -8,7 +8,7 @@ const sw = readFileSync(join(root, 'sw.js'), 'utf8');
 const SHELL = JSON.parse(/const SHELL = (\[[\s\S]*?\]);/.exec(sw)[1]);
 
 function walk(dir) {
-  return readdirSync(join(root, dir)).flatMap((n) => {
+  return readdirSync(join(root, dir)).filter((n) => !n.startsWith('.')).flatMap((n) => {
     const p = join(dir, n);
     return statSync(join(root, p)).isDirectory() ? walk(p) : [p];
   });
@@ -75,4 +75,18 @@ test('no data path uses innerHTML in the UI', () => {
     const src = readFileSync(join(root, f), 'utf8').replace(/\/\/.*$/gm, '');
     assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(src), `${f} uses HTML injection`);
   }
+});
+
+test('shellFiles ignores dotfiles such as .DS_Store', async () => {
+  const { shellFiles } = await import('../scripts/sw-hash.mjs');
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const tmp = mkdtempSync(join(tmpdir(), 'orbita-shell-'));
+  for (const d of ['css', 'icons', 'js/.hidden']) mkdirSync(join(tmp, d), { recursive: true });
+  writeFileSync(join(tmp, 'js/a.js'), 'x');
+  writeFileSync(join(tmp, 'js/.DS_Store'), 'junk');
+  writeFileSync(join(tmp, 'js/.hidden/b.js'), 'y');
+  const files = shellFiles(tmp);
+  assert.ok(files.includes('js/a.js'));
+  assert.ok(!files.some((f) => f.split('/').some((s) => s.startsWith('.'))), files.join(','));
 });

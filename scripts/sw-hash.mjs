@@ -16,6 +16,7 @@ const DIRS = ['css', 'icons', 'js'];
 
 function walk(root, dir) {
   return fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((d) => {
+    if (d.name.startsWith('.')) return [];   // .DS_Store y similares: GitHub Pages no los sirve y addAll fallaría
     const rel = `${dir}/${d.name}`;
     return d.isDirectory() ? walk(root, rel) : [rel];
   });
