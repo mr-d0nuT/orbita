@@ -27,6 +27,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
+      # La clave incluye versión de sing-box, Go, NDK y gomobile. Subir el sufijo rN
+      # (r1 -> r2) cuando cambie el parche de build_libbox o las ABIs: no entra en la clave por sí solo.
       - name: Caché del AAR (versión sing-box + Go + NDK + gomobile)
         id: aar-cache
         uses: actions/cache@v4
@@ -144,31 +146,36 @@ jobs:
           echo "ORBITA_VERSION=$v" >> "$GITHUB_ENV"
           echo "ORBITA_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
-      - name: Preparar firma (si hay secretos)
+      - name: Preparar firma
         id: sign
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/android-v') }}
         run: |
-          if [[ -n "$KS_B64" && -n "$KS_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
-            ks="$RUNNER_TEMP/orbita.p12"
+          set -euo pipefail
+          if [[ -n "$KS_B64" && -n "$KS_PASS" && -n "$KEY_PASS" ]]; then
+            umask 077
+            ks="$RUNNER_TEMP/release-keystore.p12"
             printf '%s' "$KS_B64" | base64 -d > "$ks"
-            {
-              echo "ORBITA_KEYSTORE_PATH=$ks"
-              echo "ORBITA_KEYSTORE_PASSWORD=$KS_PASS"
-              echo "ORBITA_KEY_ALIAS=$KEY_ALIAS"
-              echo "ORBITA_KEY_PASSWORD=$KEY_PASS"
-            } >> "$GITHUB_ENV"
+            echo "ORBITA_KEYSTORE_PATH=$ks" >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$IS_RELEASE_TAG" == "true" ]]; then
+            echo "::error::Faltan secretos de firma en una etiqueta de release: no se publica sin firmar."
+            exit 1
           else
-            echo "Sin secretos de firma: se compila debug."
+            echo "Sin secretos de firma: se compila debug (los APK llevarán -debug)."
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Compilar
         working-directory: android
+        env:
+          # Alias fijo y no secreto; las contraseñas solo viven en el entorno de este paso.
+          ORBITA_KEY_ALIAS: orbita
+          ORBITA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ORBITA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [[ "${{ steps.sign.outputs.signed }}" == "true" ]]; then
             gradle --no-daemon assembleRelease
@@ -176,24 +183,37 @@ jobs:
             gradle --no-daemon assembleDebug
           fi
 
-      - name: Reunir APK
+      - name: Reunir y verificar APK
+        env:
+          SIGNED: ${{ steps.sign.outputs.signed }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          EXPECTED_SHA256: a5444e314f65581ce80cf146f89ab5f2df5d2e54142e2a2e0b9dc9a5b928b99c
         run: |
           set -euo pipefail
           mkdir -p dist
-          v="${{ steps.ver.outputs.version }}"
+          suffix=""
+          [[ "$SIGNED" == "true" ]] || suffix="-debug"
+          AS=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "apksigner: $AS"
           for abi in arm64-v8a x86_64; do
             f=$(find android/app/build/outputs/apk -name "*-${abi}-*.apk" | head -n1)
             [[ -n "$f" ]] || { echo "No hay APK para $abi"; find android/app/build/outputs -name '*.apk'; exit 1; }
-            cp "$f" "dist/orbita-${v}-${abi}.apk"
+            if [[ "$SIGNED" == "true" ]]; then
+              case "$f" in *unsigned*) echo "::error::APK sin firmar: $f"; exit 1;; esac
+            fi
+            out="dist/orbita-${VERSION}-${abi}${suffix}.apk"
+            cp "$f" "$out"
+            if [[ "$SIGNED" == "true" ]]; then
+              "$AS" verify --print-certs "$out" | tee "$RUNNER_TEMP/verify.txt"
+              got=$(grep -m1 'Signer #1 certificate SHA-256 digest' "$RUNNER_TEMP/verify.txt" | sed 's/.*: *//' | tr -d ':' | tr 'A-F' 'a-f')
+              [[ "$got" == "$EXPECTED_SHA256" ]] || { echo "::error::Huella de firma inesperada en $out"; exit 1; }
+            fi
           done
           ls -la dist
-          if [[ "${{ steps.sign.outputs.signed }}" == "true" ]]; then
-            "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs dist/*.apk | grep -E "^(dist|Signer #1 certificate DN)" || true
-          fi
 
       - name: Quitar keystore temporal
         if: always()
-        run: rm -f "$RUNNER_TEMP/orbita.p12"
+        run: rm -f "$RUNNER_TEMP/release-keystore.p12"
 
       - uses: actions/upload-artifact@v4
         with:
