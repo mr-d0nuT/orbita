@@ -144,13 +144,15 @@ export function createEngine({
 
   // El país de la segunda opinión manda; si no, la etiqueta de la fuente (sin confirmar).
   function refreshViews() {
+    const t = now();
     for (const v of servers.values()) {
       const op = opinion.get(v.fp) ?? null;
-      const confirmed = Boolean(op && op.cc && !op.cdn);
+      const known = Boolean(op) && t - op.t <= W.CONFIRMED_MAX_AGE;      // más viejo de 7 días: ni país ni CDN se dan por confirmados
+      const confirmed = Boolean(known && op.cc && !op.cdn);
       v.opinion = op;
       v.cc = confirmed ? op.cc : v.label;
       v.ccConfirmed = confirmed;
-      v.cdn = op ? op.cdn : false;
+      v.cdn = known ? op.cdn : false;
     }
   }
 

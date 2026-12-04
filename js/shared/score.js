@@ -17,6 +17,7 @@ export const W = {
   OPINION_MAX_AGE: 30 * H,   // el robot corre ~una vez al día (GitHub frena el cron horario): la ventana cubre un ciclo
   OPINION_FULL_AGE: 3 * H,   // hasta aquí pesa entero; luego baja en línea recta
   OPINION_MIN_WEIGHT: 0.15,  // al final de la ventana aún pesa 15 % (≈18 pts): por debajo de lo medido aquí hace un rato
+  CONFIRMED_MAX_AGE: 7 * 24 * H, // el país que el robot confirmó vale hasta 7 días aunque la opinión ya no puntúe
   PROBE_MAX_AGE: 24 * H,     // un sondeo más viejo no dice si «responde» ahora
   LATENCY: 30,
   LATENCY_CAP_MS: 1500,

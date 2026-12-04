@@ -369,3 +369,18 @@ test('server records not touched for 30 days are swept, at most once a day', asy
   await again.engine.handle({ type: 'init' });
   assert.ok((await memory.getRecords(['cccccccccccccccc'])).has('cccccccccccccccc'), 'not swept twice in a day');
 });
+
+// D12: a confirmed country is trusted for up to 7 days, not forever
+test('an opinion older than 7 days no longer confirms the country', async () => {
+  const web = await makeWeb();
+  const o = JSON.parse(web['https://o0/opinion.json']);
+  for (const x of Object.values(o.servers)) { x.t = T0 - 8 * 24 * H; x.cc = 'FR'; }   // todos «confirmados» como Francia, pero hace 8 días
+  o.generatedAt = T0 - 8 * 24 * H;
+  web['https://o0/opinion.json'] = JSON.stringify(o);
+  const stale = setup(web);
+  await stale.engine.handle({ type: 'init' });
+  const de = stale.last().countries.find((c) => c.cc === 'DE');
+  assert.equal(de.total, 6, 'servers stay in the country their list says');
+  assert.equal(stale.last().countries.find((c) => c.cc === 'FR').total, 4);
+  assert.equal(stale.last().brain.robotUsable, false);
+});
