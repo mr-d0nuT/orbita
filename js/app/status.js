@@ -25,7 +25,7 @@ async function tryEndpoint(ep, fetchFn, timeoutMs) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const res = await fetchFn(ep.url, { signal: ctl.signal, cache: 'no-store' });
+    const res = await fetchFn(ep.url, { signal: ctl.signal, cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit' });
     if (!res || !res.ok) return null;
     const parsed = ep.parse(await res.text());
     return parsed ? { ...parsed, via: ep.via } : null;

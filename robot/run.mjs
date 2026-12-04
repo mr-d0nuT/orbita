@@ -186,7 +186,7 @@ async function main() {
   const now = t0;
   fs.rmSync(a.out, { recursive: true, force: true });
   fs.mkdirSync(a.out, { recursive: true });
-  const status = { generatedAt: new Date(t0).toISOString(), durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: false };
+  const status = { generatedAt: t0, durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: false };
   const finish = () => {
     status.durationS = Math.round((Date.now() - t0) / 1000);
     writeJson(path.join(a.out, 'status.json'), status);
@@ -320,7 +320,7 @@ main().catch((e) => {
     const a = args(process.argv.slice(2));
     fs.mkdirSync(a.out, { recursive: true });
     carryForward(a.prev, a.out, ['opinion.json', 'history.json', 'vpngate.json', 'ovpn']);
-    writeJson(path.join(a.out, 'status.json'), { generatedAt: new Date().toISOString(), durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: true, error: String(e.message ?? e) });
+    writeJson(path.join(a.out, 'status.json'), { generatedAt: Date.now(), durationS: 0, sources: [], tested: 0, working: 0, countries: 0, degraded: true, error: String(e.message ?? e) });
   } catch { /* nada más que hacer */ }
   process.exit(0);
 });

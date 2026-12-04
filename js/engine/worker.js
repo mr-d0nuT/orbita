@@ -7,7 +7,7 @@
 // worker -> UI: { type:'state', state: EngineState }
 import { fingerprint } from '../shared/links.js';
 import { normalizeCC } from '../shared/geo.js';
-import { scoreServer, summarizeCountry, pickAuto, opinionUsable } from '../shared/score.js';
+import { scoreServer, summarizeCountry, pickAuto, opinionUsable, W } from '../shared/score.js';
 import { detectCensorship } from '../shared/censor.js';
 import { loadSources } from './sources.js';
 import { probeMany, BLOCKED_PORTS } from './probe.js';
@@ -217,7 +217,7 @@ export function createEngine({
       if (!v.local.probes.length) continue;
       probed++;
       const newest = v.local.probes.reduce((a, b) => ((Number(b.t) || 0) >= (Number(a.t) || 0) ? b : a));
-      if (Number.isFinite(newest.ms)) responding++;
+      if (Number.isFinite(newest.ms) && ctx.now - (Number(newest.t) || 0) <= W.PROBE_MAX_AGE) responding++;
     }
     return {
       phase, updatedAt: dataAge ?? ctx.now, countries, selected, autoPick, best, vpngate, subUrl,
@@ -450,7 +450,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlob
   const memory = new Proxy({}, { get: (_, k) => async (...a) => (await ready)[k](...a) });
   const getCfg = async () => {
     try {
-      const r = await fetch(new URL('../../fuentes.json', import.meta.url));
+      const r = await fetch(new URL('../../fuentes.json', import.meta.url), { referrerPolicy: 'no-referrer' });
       if (r.ok) { const j = await r.json(); memory.setPref('cfg', j); return j; }
     } catch { /* offline: se usa la copia guardada */ }
     const saved = await memory.getPref('cfg');

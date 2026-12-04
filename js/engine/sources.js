@@ -7,7 +7,7 @@ export const MAX_TEXT = 8 * 1024 * 1024;
 
 // -> { ok, url, mirrorIndex, status, text, etag, statuses }
 // statuses[i] = HTTP status del espejo i (0 = error de red / timeout / demasiado grande).
-export async function fetchWithMirrors(urls, { fetchFn, timeoutMs = 15000, etag, maxBytes = MAX_TEXT } = {}) {
+export async function fetchWithMirrors(urls, { fetchFn, timeoutMs = 15000, etag, maxBytes = MAX_TEXT, cache } = {}) {
   const statuses = [];
   for (let i = 0; i < urls.length; i++) {
     const url = urls[i];
@@ -15,7 +15,8 @@ export async function fetchWithMirrors(urls, { fetchFn, timeoutMs = 15000, etag,
     let timer;
     const timeout = new Promise((resolve) => { timer = setTimeout(() => { ctl.abort(); resolve(null); }, timeoutMs); });
     const attempt = (async () => {
-      const init = { signal: ctl.signal, credentials: 'omit' };
+      const init = { signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' };
+      if (cache) init.cache = cache;
       if (etag) init.headers = { 'If-None-Match': etag };
       const res = await fetchFn(url, init);
       const status = Number(res.status) || 0;
@@ -51,13 +52,19 @@ const oldest = (list) => { const v = list.filter(Number.isFinite); return v.leng
 // Con ctx.conditional se envía If-None-Match: ojo, en un navegador eso fuerza una petición previa (preflight)
 // que raw.githubusercontent.com rechaza (403), por eso el motor no lo activa: la caché HTTP del navegador
 // ya revalida con ETag por su cuenta.
-async function getText(ctx, key, urls) {
+// opts.cache: modo de caché HTTP del fetch ('no-cache' para los datos del robot: jsDelivr/CDN guardan horas).
+// opts.minAgeMs: no volver a pedirlo si la copia guardada es más reciente (Onionoo: como mucho una vez por hora);
+// devuelve la copia con reusedAt (no es «sin conexión», es una copia deliberada).
+async function getText(ctx, key, urls, opts = {}) {
   let cached = null;
   try { cached = await ctx.memory.getList(key); } catch { /* sin caché */ }
   if (cached && typeof cached.text !== 'string') cached = null;
+  if (cached && opts.minAgeMs && !ctx.cacheOnly && Number.isFinite(cached.t) && ctx.now() - cached.t < opts.minAgeMs && ctx.now() >= cached.t) {
+    return { text: cached.text, url: null, mirrorIndex: -1, fromCache: false, cachedAt: null, reusedAt: cached.t, statuses: [] };
+  }
   const statuses = [];
   if (!ctx.cacheOnly) {
-    const r = await fetchWithMirrors(urls, { fetchFn: ctx.fetchFn, timeoutMs: ctx.timeoutMs, etag: ctx.conditional ? cached?.etag : undefined });
+    const r = await fetchWithMirrors(urls, { fetchFn: ctx.fetchFn, timeoutMs: ctx.timeoutMs, etag: ctx.conditional ? cached?.etag : undefined, cache: opts.cache });
     const text = r.ok ? (r.status === 304 && cached ? cached.text : r.text) : null;
     if (text !== null) {
       try { await ctx.memory.putList(key, { text, etag: r.etag ?? cached?.etag ?? null, t: ctx.now() }); } catch { /* sin caché */ }
@@ -176,7 +183,7 @@ export function sanitizeVpngate(doc, { now = null, maxAgeMs = VPNGATE_MAX_AGE } 
 }
 
 async function loadOpinion(src, ctx) {
-  const get = (file) => getText(ctx, `opinion:${file}`, src.mirrors.map((m) => `${m}/${file}`));
+  const get = (file) => getText(ctx, `opinion:${file}`, src.mirrors.map((m) => `${m}/${file}`), { cache: 'no-cache' });
   const [op, vg, st] = await Promise.all((src.files ?? ['opinion.json', 'vpngate.json', 'status.json']).map(get));
   const opinion = op.text ? sanitizeOpinion(json(op.text)) : null;
   if (!opinion) {
@@ -193,8 +200,10 @@ async function loadOpinion(src, ctx) {
   });
 }
 
+export const ONIONOO_MIN_AGE = 3600e3;
+
 async function loadOnionoo(src, ctx) {
-  const got = await getText(ctx, `${src.id}:details`, src.mirrors);
+  const got = await getText(ctx, `${src.id}:details`, src.mirrors, { minAgeMs: ONIONOO_MIN_AGE });
   const doc = got.text ? json(got.text) : null;
   if (!doc || !Array.isArray(doc.relays)) return result(src, { error: 'Tor no disponible' });
   const tor = {};
@@ -206,7 +215,7 @@ async function loadOnionoo(src, ctx) {
     const t = (tor[cc] ??= { exits: 0, exitProb: 0 });
     t.exits++; t.exitProb += p; count++;
   }
-  return result(src, { ok: true, mirrorIndex: got.mirrorIndex, count, fromCache: got.fromCache, cachedAt: got.cachedAt, data: { tor } });
+  return result(src, { ok: true, mirrorIndex: got.mirrorIndex, count, fromCache: got.fromCache, cachedAt: got.cachedAt, ...(got.reusedAt ? { reusedAt: got.reusedAt } : {}), data: { tor } });
 }
 
 const LOADERS = { 'v2ray-by-country': loadByCountry, 'v2ray-mixed': loadMixed, opinion: loadOpinion, onionoo: loadOnionoo };

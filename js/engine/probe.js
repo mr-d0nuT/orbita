@@ -23,7 +23,7 @@ export async function probeServer(s, { fetchFn, now = Date.now, timeoutMs = 4000
   });
   const host = s.host.includes(':') ? `[${s.host}]` : s.host;
   const attempt = Promise.resolve()
-    .then(() => fetchFn(`https://${host}:${s.port}/`, { mode: 'no-cors', cache: 'no-store', signal: ctl.signal }))
+    .then(() => fetchFn(`https://${host}:${s.port}/`, { mode: 'no-cors', cache: 'no-store', referrerPolicy: 'no-referrer', credentials: 'omit', signal: ctl.signal }))
     .then(() => 'done', (e) => (e?.name === 'AbortError' ? 'timeout' : 'done'));
   const outcome = await Promise.race([attempt, timeout]);
   clearTimeout(timer);

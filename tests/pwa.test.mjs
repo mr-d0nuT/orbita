@@ -40,6 +40,7 @@ test('the entry page wires the PWA bits and the exact risk copy', () => {
   const html = readFileSync(join(root, 'index.html'), 'utf8');
   assert.ok(html.includes('rel="manifest"') && html.includes('apple-mobile-web-app-capable') && html.includes('apple-touch-icon'));
   assert.ok(html.includes('Los servidores son de desconocidos: pueden ver qué webs visitas, no el contenido de las webs con candado (https). No los uses para el banco ni para nada sensible.'));
+  assert.ok(html.includes('<meta name="referrer" content="no-referrer">'));
   assert.ok(/<img id="logo-donut" alt="Órbita"/.test(html));
   // solo el logo lleva «donut» en alt, src o class
   const imgs = [...html.matchAll(/<img\b[^>]*>/g)].map((m) => m[0]).filter((t) => /donut/i.test(t.replace(/id="logo-donut"/, '')));

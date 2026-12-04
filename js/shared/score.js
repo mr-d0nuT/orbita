@@ -14,7 +14,10 @@ export const W = {
   OPINION_OK: 100,
   OPINION_RATE: 20,
   OPINION_BAD: -100,
-  OPINION_MAX_AGE: 3 * H,
+  OPINION_MAX_AGE: 30 * H,   // el robot corre ~una vez al día (GitHub frena el cron horario): la ventana cubre un ciclo
+  OPINION_FULL_AGE: 3 * H,   // hasta aquí pesa entero; luego baja en línea recta
+  OPINION_MIN_WEIGHT: 0.15,  // al final de la ventana aún pesa 15 % (≈18 pts): por debajo de lo medido aquí hace un rato
+  PROBE_MAX_AGE: 24 * H,     // un sondeo más viejo no dice si «responde» ahora
   LATENCY: 30,
   LATENCY_CAP_MS: 1500,
   SILENT: -40,               // sin respuesta en las últimas SILENT_PROBES
@@ -28,8 +31,9 @@ export const W = {
   DISTANCE_CAP_KM: 10000,
 };
 
-function latestMs(probes) {
-  const sorted = (Array.isArray(probes) ? probes : []).filter((p) => p && typeof p === 'object')
+function latestMs(probes, now = null) {
+  const sorted = (Array.isArray(probes) ? probes : []).filter((p) => p && typeof p === 'object'
+    && (now == null || now - (Number(p.t) || 0) <= W.PROBE_MAX_AGE))
     .sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0));
   const hit = sorted.find((p) => Number.isFinite(p.ms));
   return { sorted, ms: hit ? hit.ms : null };
@@ -37,6 +41,15 @@ function latestMs(probes) {
 
 function opinionFresh(s, now) {
   return Boolean(s.opinion) && now - s.opinion.t <= W.OPINION_MAX_AGE;
+}
+
+// 1 con opinión reciente, baja en línea recta hasta OPINION_MIN_WEIGHT al borde de la ventana; 0 si ya caducó.
+export function opinionWeight(opinion, now) {
+  const age = now - Number(opinion?.t);
+  if (!Number.isFinite(age) || age > W.OPINION_MAX_AGE) return 0;
+  if (age <= W.OPINION_FULL_AGE) return 1;
+  const f = (age - W.OPINION_FULL_AGE) / (W.OPINION_MAX_AGE - W.OPINION_FULL_AGE);
+  return 1 - f * (1 - W.OPINION_MIN_WEIGHT);
 }
 
 export function scoreServer(s, ctx) {
@@ -48,10 +61,10 @@ export function scoreServer(s, ctx) {
 
   if (opinionFresh(s, ctx.now)) {
     const rate = Math.min(Math.max(Number(s.opinion.okRate) || 0, 0), 1);
-    score += s.opinion.ok ? W.OPINION_OK + rate * W.OPINION_RATE : W.OPINION_BAD;
+    score += opinionWeight(s.opinion, ctx.now) * (s.opinion.ok ? W.OPINION_OK + rate * W.OPINION_RATE : W.OPINION_BAD);
   }
 
-  const { sorted, ms } = latestMs(s.local?.probes);
+  const { sorted, ms } = latestMs(s.local?.probes, ctx.now);
   if (ms != null) score += W.LATENCY * (1 - Math.min(Math.max(ms, 0), W.LATENCY_CAP_MS) / W.LATENCY_CAP_MS);
   const last = sorted.slice(0, W.SILENT_PROBES);
   if (last.length >= W.SILENT_PROBES && last.every((p) => !Number.isFinite(p.ms))) score += W.SILENT;
@@ -64,7 +77,7 @@ export function scoreServer(s, ctx) {
 }
 
 function isResponding(s, now) {
-  const { sorted } = latestMs(s.local?.probes);
+  const { sorted } = latestMs(s.local?.probes, now);
   if (sorted.length) return Number.isFinite(sorted[0].ms);
   return Boolean(opinionFresh(s, now) && s.opinion.ok);
 }
@@ -72,7 +85,7 @@ function isResponding(s, now) {
 export function summarizeCountry(cc, views, extra, ctx) {
   const mine = (Array.isArray(views) ? views : []).filter((v) => v && v.cc === cc);
   const live = mine.filter((v) => isResponding(v, ctx.now));
-  const msList = mine.map((v) => latestMs(v.local?.probes).ms).filter((m) => m != null);
+  const msList = mine.map((v) => latestMs(v.local?.probes, ctx.now).ms).filter((m) => m != null);
   const fresh = mine.filter((v) => opinionFresh(v, ctx.now));
   const best = mine.reduce((m, v) => Math.max(m, scoreServer(v, ctx)), -Infinity);
   const score = (mine.length ? best : 0) + W.COUNTRY_RESPONDING * Math.min(live.length, W.COUNTRY_RESPONDING_CAP);

@@ -33,9 +33,27 @@ test('old verification (>7 days) is ignored; ok:false opinion and silent probes 
   assert.ok(scoreServer(silent, ctx) <= scoreServer(srv(), ctx) - 40);
 });
 
-test('stale opinion is not used in scoring', () => {
-  const stale = srv({ opinion: opinion({ t: now - 4 * H }) });
-  assert.equal(scoreServer(stale, ctx), scoreServer(srv(), ctx));
+test('opinion weight fades with age and expires after 30 h', () => {
+  const base = scoreServer(srv(), ctx);
+  const at = (h) => scoreServer(srv({ opinion: opinion({ t: now - h * H }) }), ctx) - base;
+  assert.ok(Math.abs(at(1) - at(3)) < 1e-9);                          // reciente: peso entero
+  assert.ok(at(3) > at(12) && at(12) > at(29) && at(29) > 0);          // se desvanece pero sigue sumando
+  assert.equal(at(31), 0);                                             // caducada
+  // una opinión vieja no supera lo medido aquí hace poco
+  const fresh = srv({ local: { probes: [{ t: now - 1, ms: 40 }, { t: now - 2, ms: 40 }, { t: now - 3, ms: 40 }], verified: [] } });
+  const staleOp = srv({ opinion: opinion({ t: now - 29 * H }) });
+  assert.ok(scoreServer(fresh, ctx) > scoreServer(staleOp, ctx));
+  // y una opinión «caída» vieja castiga menos
+  const down = (h) => scoreServer(srv({ opinion: opinion({ ok: false, t: now - h * H }) }), ctx) - base;
+  assert.ok(down(1) < down(20) && down(20) < 0);
+});
+
+test('probes older than 24 h do not make a server «respond»', () => {
+  const old = srv({ opinion: null, local: { probes: [{ t: now - 25 * H, ms: 50 }], verified: [] } });
+  assert.equal(summarizeCountry('DE', [old], {}, ctx).responding, 0);
+  assert.equal(summarizeCountry('DE', [old], {}, ctx).bestMs, null);
+  const recent = srv({ local: { probes: [{ t: now - 23 * H, ms: 50 }], verified: [] } });
+  assert.equal(summarizeCountry('DE', [recent], {}, ctx).responding, 1);
 });
 
 test('censor mode changes protocol weight', () => {
@@ -88,7 +106,8 @@ test('summarizeCountry aggregates views', () => {
 });
 
 test('opinion ignored when stale', () => {
-  assert.equal(opinionUsable({ schema: 1, generatedAt: now - 4 * H }, now), false);
+  assert.equal(opinionUsable({ schema: 1, generatedAt: now - 31 * H }, now), false);
+  assert.equal(opinionUsable({ schema: 1, generatedAt: now - 20 * H }, now), true);
   assert.equal(opinionUsable({ schema: 2, generatedAt: now }, now), false);
   assert.equal(opinionUsable({ schema: 1, generatedAt: now - 2 * H }, now), true);
 });
