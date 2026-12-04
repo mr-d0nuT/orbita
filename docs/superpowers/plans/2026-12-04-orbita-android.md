@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Se trabaja en el worktree `/Users/mr_donut/orbita-android`, rama `feat/android` (sale de `feat/orbita-v1`). Nunca push a `main`. Push a `feat/android` permitido para que corra CI.
+- Se trabaja en el worktree `../orbita-android`, rama `feat/android` (sale de `feat/orbita-v1`). Nunca push a `main`. Push a `feat/android` permitido para que corra CI.
 - **No hay Android SDK, Java, Gradle ni Go en el Mac:** todo lo de Android se compila y prueba SOLO en GitHub Actions. Ciclo: commit → `git push origin feat/android` → `gh run watch` → leer logs con `gh run view --log-failed`.
 - `runs-on: ubuntu-24.04` (no `ubuntu-latest`). sing-box **v1.14.7** clonado con `--depth 1 --branch v1.14.7`; Go `1.26.11`; gomobile/gobind `github.com/sagernet/gomobile/...@v0.1.13`; NDK `28.0.13004108` (instalar con sdkmanager); JDK Temurin 17. Compilar libbox por ABI (`-platform android/arm64` y `android/amd64`) y unir con `go run ./cmd/internal/merge_aar`; quitar la compilación legacy. Cachear el AAR por versión.
 - `applicationId`/paquete `io.github.mrd0nut.orbita`, `minSdk 24`, `targetSdk 35`, Java 17. ABIs `arm64-v8a` y `x86_64` (el emulador necesita x86_64); APKs: `orbita-<versión>-arm64-v8a.apk` y `orbita-<versión>-x86_64.apk`.
@@ -40,7 +40,7 @@
 
 **Interfaces — Produces:** workflow `android.yml` con jobs `libbox` (artefacto `libbox-aar`, caché por versión) y `apk` (artefacto `orbita-apk`); `android/app/libs/libbox.aar` resuelto en CI (no se commitea el AAR: añadir a `.gitignore`).
 
-- [ ] **Step 1:** Crear el worktree: `git -C /Users/mr_donut/orbita worktree add /Users/mr_donut/orbita-android -b feat/android feat/orbita-v1`.
+- [ ] **Step 1:** Crear el worktree: `git worktree add ../orbita-android -b feat/android feat/orbita-v1`.
 - [ ] **Step 2:** `LICENSE` = GPL-3.0 oficial; README: línea de licencia.
 - [ ] **Step 3:** Proyecto Gradle mínimo (sin wrapper: CI usa `gradle/actions/setup-gradle` con versión fijada compatible con el AGP elegido). `MainActivity` muestra un WebView vacío y llama a `Libbox.setup()` con `basePath=filesDir`, `workingPath=getExternalFilesDir(null)`, `tempPath=cacheDir` y escribe `Libbox.version()` en el log (prueba de que el AAR enlaza).
 - [ ] **Step 4:** `android.yml`: `on: push` (ramas `feat/android`, rutas `android/**`, `js/**`, `css/**`, `index.html`, `.github/workflows/android.yml`), `workflow_dispatch`, y `push: tags: ['android-v*']`. Job `libbox` según Global Constraints. Job `apk`: descarga el AAR, `assembleRelease` firmado (si faltan secretos, debug) y sube los APK.
