@@ -115,3 +115,22 @@ test('renameLink never throws on malformed vmess', () => {
   const bad = 'vmess://' + Buffer.from('not json').toString('base64');
   assert.equal(renameLink(bad, 'x'), bad);
 });
+
+test('isPublicHost: private, loopback, link-local, CGNAT, multicast, reserved and non-DNS names are refused', async () => {
+  const { isPublicHost } = await import('../js/shared/links.js');
+  for (const h of ['127.0.0.1', '10.1.2.3', '192.168.0.1', '172.16.0.9', '172.31.255.1', '100.64.0.1', '169.254.1.1', '224.0.0.1', '0.0.0.0', '0.1.2.3', '255.255.255.255', '192.0.0.8',
+    'localhost', 'router.local', 'a.b.internal', 'example', '0x7f.1', '2130706433', 'a_b.example.com', '-a.example.com', 'a..example.com', `${'a'.repeat(64)}.example.com`, `${'a.'.repeat(130)}com`,
+    '::', '::1', 'fe80::1', 'fd00::1', 'fc00::1', 'ff02::1', '::ffff:10.0.0.1', '::ffff:127.0.0.1', 'not:an:ip', '']) assert.equal(isPublicHost(h), false, h);
+  for (const h of ['8.8.8.8', '172.32.0.1', '100.63.255.255', '203.0.113.5', 'example.com', 'a-b.c1.example.org', 'x.example', '2606:4700:4700::1111', '::ffff:8.8.8.8', 'public-vpn-1.opengw.net']) assert.equal(isPublicHost(h), true, h);
+});
+
+test('parseLink drops servers pointing at private or malformed hosts', () => {
+  const id = '00000000-0000-4000-8000-000000000001';
+  assert.equal(parseLink(`vless://${id}@127.0.0.1:443?security=tls#x`), null);
+  assert.equal(parseLink(`vless://${id}@192.168.1.1:443?security=tls#x`), null);
+  assert.equal(parseLink(`vless://${id}@[::1]:443?security=tls#x`), null);
+  assert.equal(parseLink(`trojan://pw@localhost:443#x`), null);
+  assert.equal(parseLink(`vmess://${Buffer.from(JSON.stringify({ add: '10.0.0.5', port: 443, id, ps: 'x' })).toString('base64')}`), null);
+  assert.equal(parseLink(`ss://${Buffer.from('aes-256-gcm:pw@10.0.0.5:8388').toString('base64')}#x`), null);
+  assert.ok(parseLink(`vless://${id}@203.0.113.7:443?security=tls#x`));
+});
