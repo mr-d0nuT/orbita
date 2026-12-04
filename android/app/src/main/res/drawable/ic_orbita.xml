@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icono monocromo (notificación y tile de Ajustes rápidos): planeta con su órbita. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,7.5a4.5,4.5 0,1 1,0 9a4.5,4.5 0,1 1,0 -9z" />
+    <group
+        android:pivotX="12"
+        android:pivotY="12"
+        android:rotation="-20">
+        <path
+            android:fillColor="#00000000"
+            android:strokeWidth="1.5"
+            android:strokeColor="#FFFFFFFF"
+            android:pathData="M1.5,12a10.5,3.8 0,1 0,21 0a10.5,3.8 0,1 0,-21 0z" />
+    </group>
+</vector>

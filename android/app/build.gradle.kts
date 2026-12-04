@@ -26,6 +26,11 @@ android {
         versionName = orbitaVersion
     }
 
+    // BuildConfig.DEBUG lo usa el gancho de depuración (solo en debug, ver src/debug).
+    buildFeatures {
+        buildConfig = true
+    }
+
     signingConfigs {
         if (signingReady) {
             create("orbita") {
@@ -86,6 +91,8 @@ dependencies {
     // El AAR no se commitea: lo deja CI en app/libs/libbox.aar (job libbox).
     implementation(files("libs/libbox.aar"))
     implementation("androidx.core:core-ktx:1.13.1")
+    // StateFlow del estado de la VPN y el resolvedor local (como SFA).
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
     // android.jar solo trae stubs de org.json: en la JVM de los tests hace falta la implementación real.
