@@ -32,6 +32,7 @@ object ConfigBuilder {
     private val VMESS_SECURITY = setOf("auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305")
     private val UTLS_FP = setOf("chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized")
     private const val B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    private val STD_B64 = Regex("^[A-Za-z0-9+/]+={0,2}$")
     private val SID = Regex("^([0-9a-fA-F]{2}){0,8}$")
     private val IPV4 = Regex("^[\\d.]+$")
 
@@ -56,6 +57,16 @@ object ConfigBuilder {
     private fun validPbk(k: String?): Boolean {
         if (k == null || k.length != 43 || k.any { B64URL.indexOf(it) < 0 }) return false
         return (B64URL.indexOf(k.last()) and 0x3) == 0
+    }
+
+    /** SS-2022: cada clave (multiusuario `a:b:c`) es base64 estándar con relleno del largo exacto del método. */
+    private fun validSs2022Key(method: String, password: String): Boolean {
+        if (!method.startsWith("2022-blake3-")) return true
+        val want = if (method == "2022-blake3-aes-128-gcm") 16 else 32
+        return password.split(':').all { k ->
+            k.length >= 4 && k.length % 4 == 0 && STD_B64.matches(k) &&
+                k.length / 4 * 3 - k.takeLastWhile { it == '=' }.length == want
+        }
     }
 
     private fun validSid(v: String) = SID.matches(v)
@@ -131,8 +142,11 @@ object ConfigBuilder {
             "vless" -> {
                 val enc = p["encryption"]
                 if (!enc.isNullOrEmpty() && enc != "none") return null
+                // sing-box aborta toda la config con un flow desconocido: solo se admite el vacío y vision.
+                val flow = p["flow"] ?: ""
+                if (flow.isNotEmpty() && flow != "xtls-rprx-vision") return null
                 o = jo("type" to "vless", *base, "uuid" to s.cred, "packet_encoding" to "xudp")
-                p["flow"]?.takeIf { it.isNotEmpty() }?.let { o.put("flow", it) }
+                if (flow.isNotEmpty()) o.put("flow", flow)
             }
             "vmess" -> {
                 val security = (p["scy"]?.takeIf { it.isNotEmpty() } ?: p["security"]?.takeIf { it.isNotEmpty() }) ?: "auto"
@@ -148,6 +162,7 @@ object ConfigBuilder {
                 if (i < 0) return null
                 val method = s.cred.substring(0, i)
                 if (method !in SS_METHODS) return null
+                if (!validSs2022Key(method, s.cred.substring(i + 1))) return null
                 val ss = jo("type" to "shadowsocks", *base, "method" to method, "password" to s.cred.substring(i + 1))
                 val plugin = p["plugin"]
                 if (!plugin.isNullOrEmpty()) {
@@ -162,7 +177,7 @@ object ConfigBuilder {
                 val h = jo("type" to "hysteria2", *base, "password" to s.cred)
                 val obfs = p["obfs"]
                 if (!obfs.isNullOrEmpty()) {
-                    if (obfs != "salamander") return null
+                    if (obfs != "salamander" || p["obfs-password"].isNullOrEmpty()) return null
                     h.put("obfs", jo("type" to "salamander", "password" to (p["obfs-password"] ?: "")))
                 }
                 val tls = tlsOf(s)
@@ -247,6 +262,28 @@ object ConfigBuilder {
     }
 
     /**
+     * Como [vpn], pero con red de seguridad: `check` valida la config (devuelve el mensaje de error o `null`;
+     * en Android, `Libbox.checkConfig(json)` lanza si falla). Si falla, se bisecciona la lista de servidores
+     * y se descartan los culpables, como `bisectValid` del robot.
+     * @throws IllegalArgumentException si no sobrevive ninguno.
+     */
+    fun vpnChecked(servers: List<ShareLink>, check: (String) -> String?, opts: VpnOpts = VpnOpts()): String {
+        var lastError: String? = null
+        fun valid(list: List<ShareLink>): List<ShareLink> {
+            if (list.isEmpty()) return list
+            val err = check(vpn(list, opts))
+            if (err == null) return list
+            lastError = err
+            if (list.size == 1) return emptyList()
+            val mid = list.size / 2
+            return valid(list.subList(0, mid)) + valid(list.subList(mid, list.size))
+        }
+        val usable = valid(servers.filter { outbound(it, "x") != null })
+        require(usable.isNotEmpty()) { "ningún servidor pasa la comprobación: $lastError" }
+        return vpn(usable, opts)
+    }
+
+    /**
      * Sin tun: una entrada `mixed` en 127.0.0.1:(basePort+i) por servidor representable, sin huecos de puertos,
      * y una regla entrada → salida. Para el Explorador (latencia y país de salida por proxy local).
      */
@@ -260,6 +297,7 @@ object ConfigBuilder {
             val o = outbound(s, "out-$i")
             if (o == null) { ports.add(null); continue }
             val port = basePort + i
+            require(basePort >= 1 && port <= 65535) { "puertos fuera de rango: $basePort + $i" }
             inbounds.add(jo("type" to "mixed", "tag" to "in-$i", "listen" to "127.0.0.1", "listen_port" to port))
             outbounds.add(o)
             rules.add(jo("inbound" to arr(listOf("in-$i")), "action" to "route", "outbound" to "out-$i"))

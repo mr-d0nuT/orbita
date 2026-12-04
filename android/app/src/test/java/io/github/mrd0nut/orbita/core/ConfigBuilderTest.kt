@@ -402,6 +402,90 @@ class ConfigBuilderTest {
         }
     }
 
+    // ---- enlaces que sing-box rechazaría al construir la config ----
+
+    private fun b64(n: Int) = java.util.Base64.getEncoder().encodeToString(ByteArray(n) { 0x41 })
+    private fun ss2022(method: String, pw: String) = "ss://$method:$pw@203.0.113.31:8388#x"
+
+    private fun assertDroppedAmongGood(hostileLine: String) {
+        val hostile = ShareLink.parse(hostileLine)
+        assertNotNull("debe parsear: $hostileLine", hostile)
+        assertNull(ConfigBuilder.outbound(hostile!!, "t"))
+        val servers = goodFive().toMutableList().also { it.add(3, hostile) }
+        val cfg = JSONObject(ConfigBuilder.vpn(servers, VpnOpts()))
+        val outs = cfg.getJSONArray("outbounds")
+        val members = (0 until outs.length()).map { outs.getJSONObject(it) }
+            .first { it.getString("tag") == "auto" }.getJSONArray("outbounds")
+        assertEquals(5, members.length())
+    }
+
+    @Test fun bogusFlowIsDropped() {
+        val base = "vless://11111111-1111-4111-8111-111111111111@203.0.113.10:443?security=tls"
+        assertDroppedAmongGood("$base&flow=bogus")
+        assertEquals("xtls-rprx-vision", out("$base&flow=xtls-rprx-vision")!!.getString("flow"))
+        assertFalse(out("$base&flow=")!!.has("flow"))
+    }
+
+    @Test fun ss2022NeedsKeyOfExactLength() {
+        assertDroppedAmongGood(ss2022("2022-blake3-aes-128-gcm", b64(32)))
+        assertDroppedAmongGood(ss2022("2022-blake3-aes-256-gcm", b64(16)))
+        assertDroppedAmongGood(ss2022("2022-blake3-chacha20-poly1305", "no-es-base64"))
+        assertDroppedAmongGood(ss2022("2022-blake3-aes-128-gcm", b64(16) + ":" + b64(32)))
+        assertEquals("shadowsocks", out(ss2022("2022-blake3-aes-128-gcm", b64(16)))!!.getString("type"))
+        assertNotNull(out(ss2022("2022-blake3-aes-256-gcm", b64(32))))
+        assertNotNull(out(ss2022("2022-blake3-aes-256-gcm", b64(32) + ":" + b64(32))))
+    }
+
+    @Test fun salamanderNeedsPassword() {
+        assertDroppedAmongGood("hysteria2://pw@203.0.113.40:8443?obfs=salamander")
+        assertDroppedAmongGood("hysteria2://pw@203.0.113.40:8443?obfs=salamander&obfs-password=")
+    }
+
+    // ---- vpnChecked: red de seguridad con bisección ----
+
+    private val marker = "203.0.113.99"
+    private fun marked() = ShareLink.parse("vless://11111111-1111-4111-8111-111111111111@$marker:443?security=tls")!!
+    private val fakeCheck: (String) -> String? = { if (it.contains(marker)) "unsupported thing" else null }
+
+    private fun members(json: String): Int {
+        val outs = JSONObject(json).getJSONArray("outbounds")
+        return (0 until outs.length()).map { outs.getJSONObject(it) }
+            .first { it.getString("tag") == "auto" }.getJSONArray("outbounds").length()
+    }
+
+    @Test fun vpnCheckedDropsOffendersByBisection() {
+        val good = goodFive()
+        val servers = listOf(marked()) + good.take(2) + marked() + good.drop(2) + marked()
+        var calls = 0
+        val json = ConfigBuilder.vpnChecked(servers, { calls++; fakeCheck(it) })
+        assertEquals(5, members(json))
+        assertFalse(json.contains(marker))
+        assertTrue(calls > 1)
+    }
+
+    @Test fun vpnCheckedChecksOnceWhenAllGood() {
+        var calls = 0
+        val json = ConfigBuilder.vpnChecked(goodFive(), { calls++; fakeCheck(it) })
+        assertEquals(5, members(json))
+        assertEquals(1, calls)
+    }
+
+    @Test fun vpnCheckedThrowsWhenNoneSurvive() {
+        try { ConfigBuilder.vpnChecked(listOf(marked(), marked()), fakeCheck); org.junit.Assert.fail("debía lanzar") }
+        catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("unsupported thing")) }
+        try { ConfigBuilder.vpnChecked(listOf(marked()), { "siempre falla" }); org.junit.Assert.fail() }
+        catch (e: IllegalArgumentException) { /* ok */ }
+    }
+
+    @Test fun probePortsMustFit() {
+        val links = fixtureLinks()
+        try { ConfigBuilder.probe(links, 65535); org.junit.Assert.fail("debía lanzar") }
+        catch (e: IllegalArgumentException) { /* ok */ }
+        try { ConfigBuilder.probe(links, 0); org.junit.Assert.fail("debía lanzar") }
+        catch (e: IllegalArgumentException) { /* ok */ }
+        assertNotNull(ConfigBuilder.probe(links, 65535 - links.size))
+    }
+
     // Vuelca las configs para que CI las suba como artefacto y se validen con `sing-box check`.
     @Test fun dumpConfigsForSingBoxCheck() {
         val dir = File(System.getProperty("orbita.dump.dir") ?: "build/config-dump")
