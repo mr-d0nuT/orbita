@@ -26,7 +26,8 @@ android {
         versionName = orbitaVersion
     }
 
-    // BuildConfig.DEBUG lo usa el gancho de depuración (solo en debug, ver src/debug).
+    // BuildConfig.DEBUG: en release los logs no llevan detalle (mensajes de libbox, hosts, IPs); ver vpn/Logs.kt.
+    // (El gancho de adb no lo usa: va en el source set src/debug y en release no existe.)
     buildFeatures {
         buildConfig = true
     }

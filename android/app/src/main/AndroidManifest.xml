@@ -23,6 +23,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Trampolín del tile para el aviso de permiso de VPN. NO exportado: ninguna otra app puede
+             pedir que Órbita conecte. Invisible, fuera de Recientes y en su propia tarea. -->
+        <activity
+            android:name=".vpn.ConnectActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- La VPN (libbox). No exportado: solo el sistema (BIND_VPN_SERVICE) y la propia app. -->
         <service
             android:name=".vpn.OrbitaVpnService"

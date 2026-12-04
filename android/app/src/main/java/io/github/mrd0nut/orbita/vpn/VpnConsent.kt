@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
-import android.util.Log
 
 /**
  * El aviso de permiso de VPN del sistema, desde la actividad. Primero se guarda la conexión y luego
@@ -22,35 +21,40 @@ class VpnConsent(private val activity: Activity) {
 
     /**
      * Conecta con [config]/[meta] (o con la última conexión guardada si son null), pidiendo antes el
-     * permiso de VPN si hace falta.
+     * permiso de VPN si hace falta. Devuelve true si quedó a la espera del aviso del sistema
+     * (la respuesta llega a `onActivityResult`). [askNotifications]: pedir después el permiso de
+     * notificaciones (no desde una actividad que se cierra enseguida).
      */
-    fun connect(config: String?, meta: ConnMeta?) {
+    fun connect(config: String?, meta: ConnMeta?, askNotifications: Boolean = true): Boolean {
+        this.askNotifications = askNotifications
         if (config != null && meta != null) {
             try {
                 LastConfig.save(activity, SavedConn(config, meta))
             } catch (e: Exception) {
                 VpnController.reportError(Messages.engine(e.message))
-                return
+                return false
             }
         }
         val intent = try {
             VpnService.prepare(activity)
         } catch (e: Exception) {
-            Log.e(TAG, "prepare", e)
+            Logs.fail(TAG, "prepare", e)
             VpnController.reportError(Messages.PERMISSION_MISSING)
-            return
+            return false
         }
         if (intent == null) {
             startSaved()
-            return
+            return false
         }
-        try {
+        return try {
             @Suppress("DEPRECATION")
             activity.startActivityForResult(intent, REQUEST_VPN)
+            true
         } catch (e: Exception) {
             // Sin pantalla de permiso de VPN en este dispositivo.
-            Log.e(TAG, "aviso de VPN", e)
+            Logs.fail(TAG, "aviso de VPN", e)
             VpnController.consentDenied()
+            false
         }
     }
 
@@ -65,8 +69,10 @@ class VpnConsent(private val activity: Activity) {
         return true
     }
 
+    private var askNotifications = true
+
     private fun startSaved() {
-        if (VpnController.startLast(activity)) askNotificationsOnce()
+        if (VpnController.startLast(activity) && askNotifications) askNotificationsOnce()
     }
 
     /** Android 13+: sin este permiso la notificación de la VPN no se ve. Una vez, tras conectar. */

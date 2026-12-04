@@ -18,7 +18,6 @@
 
 package io.github.mrd0nut.orbita.vpn
 
-import android.util.Log
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
@@ -52,7 +51,7 @@ class StatusClient(private val seq: Long) {
 
     /** Conecta en segundo plano (connect() de libbox bloquea mientras reintenta). */
     fun connect() {
-        worker.execute { connectNow() }
+        runCatching { worker.execute { connectNow() } }
     }
 
     private fun connectNow() {
@@ -73,7 +72,7 @@ class StatusClient(private val seq: Long) {
         try {
             newClient.connect()
         } catch (e: Exception) {
-            Log.w(TAG, "connect failed: ${e.message}")
+            Logs.fail(TAG, "connect failed", e)
             scheduleRetry(myEpoch)
             return
         }
@@ -98,12 +97,15 @@ class StatusClient(private val seq: Long) {
 
     /** Pide a libbox una prueba de latencia ya (grupo «auto» o una salida concreta). */
     fun urlTest(tag: String = GroupsView.AUTO) {
-        worker.execute {
-            val c = synchronized(lock) { client } ?: return@execute
-            try {
-                c.urlTest(tag)
-            } catch (e: Exception) {
-                Log.w(TAG, "urlTest($tag): ${e.message}")
+        // Tras close() el ejecutor ya no acepta tareas (RejectedExecutionException): se ignora.
+        runCatching {
+            worker.execute {
+                val c = synchronized(lock) { client } ?: return@execute
+                try {
+                    c.urlTest(tag)
+                } catch (e: Exception) {
+                    Logs.fail(TAG, "urlTest", e)
+                }
             }
         }
     }
@@ -116,7 +118,7 @@ class StatusClient(private val seq: Long) {
             c = client
             client = null
         }
-        worker.execute { c?.let { runCatching { it.disconnect() } } }
+        runCatching { worker.execute { c?.let { runCatching { it.disconnect() } } } }
         worker.shutdown()
     }
 
@@ -126,12 +128,12 @@ class StatusClient(private val seq: Long) {
         override fun connected() {
             if (!isActive(myEpoch)) return
             synchronized(lock) { retries = 0 }
-            Log.d(TAG, "connected")
+            Logs.debug(TAG) { "connected" }
         }
 
         override fun disconnected(message: String?) {
             if (!isActive(myEpoch)) return
-            Log.d(TAG, "disconnected: $message")
+            Logs.debug(TAG) { "disconnected: $message" }
             // Caída inesperada con la caja en marcha: reintentar unas pocas veces.
             if (message != null) scheduleRetry(myEpoch)
         }

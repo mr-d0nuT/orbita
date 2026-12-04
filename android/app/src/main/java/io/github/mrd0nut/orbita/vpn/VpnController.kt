@@ -11,6 +11,7 @@ import android.service.quicksettings.TileService
 import android.util.AtomicFile
 import android.util.Log
 import androidx.core.content.ContextCompat
+import io.github.mrd0nut.orbita.BuildConfig
 import io.github.mrd0nut.orbita.core.ConfigBuilder
 import io.github.mrd0nut.orbita.core.ShareLink
 import io.nekohasekai.libbox.Libbox
@@ -56,7 +57,7 @@ object VpnController {
         try {
             LastConfig.save(app, SavedConn(configJson, meta))
         } catch (e: Exception) {
-            Log.e(TAG, "guardar conexión", e)
+            Logs.fail(TAG, "guardar conexión", e)
             dispatch(VpnEvent.Rejected(Messages.engine(e.message)))
             return false
         }
@@ -173,7 +174,7 @@ object VpnController {
             )
         } catch (e: Exception) {
             // Android 12+ puede negarse a arrancar un servicio en primer plano desde segundo plano.
-            Log.e(TAG, "startForegroundService", e)
+            Logs.fail(TAG, "startForegroundService", e)
             dispatch(VpnEvent.EngineFailed(seq, "Android no dejó arrancar el servicio de VPN (${e.javaClass.simpleName})"))
             return false
         }
@@ -207,8 +208,10 @@ object VpnController {
         val b = before.state
         if (a.phase != b.phase || a.error != b.error || a.activeTag != b.activeTag || a.cc != b.cc) {
             // Línea estable para `adb logcat -s OrbitaVpn` (Task 5): sin direcciones ni credenciales.
+            // El texto del error puede llevar detalle de libbox (hosts): en release solo si lo hay.
+            val err = if (BuildConfig.DEBUG) a.error else a.error?.let { "sí" }
             Log.i(TAG, "state phase=${a.phase} cc=${a.cc} active=${a.activeTag} ms=${NotificationText.activeDelay(a)} " +
-                "servers=${a.delays.size} seq=${after.seq} by=$why error=${a.error}")
+                "servers=${a.delays.size} seq=${after.seq} by=$why error=$err")
         }
     }
 

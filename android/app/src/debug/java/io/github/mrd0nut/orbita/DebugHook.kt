@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.util.Log
 import io.github.mrd0nut.orbita.vpn.ConnMeta
+import io.github.mrd0nut.orbita.vpn.LaunchPolicy
 import io.github.mrd0nut.orbita.vpn.VpnConsent
 import io.github.mrd0nut.orbita.vpn.VpnController
 import java.io.File
@@ -32,6 +33,8 @@ object DebugHook {
     fun handle(activity: Activity, intent: Intent?, consent: VpnConsent): Boolean {
         val cmd = intent?.getStringExtra(EXTRA) ?: return false
         intent.removeExtra(EXTRA)
+        // Relanzada desde Recientes con el intent original: no repetir la orden.
+        if (LaunchPolicy.fromHistory(intent.flags)) return true
         Log.i(TAG, "orden: $cmd")
         when (cmd) {
             "connect" -> {

@@ -67,22 +67,20 @@ class OrbitaTile : TileService() {
     private fun toggle() {
         when (VpnController.state.value.phase) {
             Phase.Connected, Phase.Connecting -> VpnController.stop(this)
-            Phase.Idle, Phase.Error -> {
-                if (!LastConfig.exists(this) || VpnService.prepare(this) != null) {
-                    openApp()
-                } else {
-                    VpnController.startLast(this)
-                }
+            Phase.Idle, Phase.Error -> when {
+                // Nada guardado: abrir la app para elegir país.
+                !LastConfig.exists(this) -> open(Intent(this, MainActivity::class.java))
+                // Falta el permiso: el trampolín no exportado muestra el aviso y conecta.
+                VpnService.prepare(this) != null ->
+                    open(Intent(this, ConnectActivity::class.java).setAction(LaunchPolicy.ACTION_CONNECT_LAST))
+                else -> VpnController.startLast(this)
             }
         }
     }
 
-    /** Abre la app pidiéndole que conecte con lo último (ella gestiona el aviso de permiso). */
     @SuppressLint("StartActivityAndCollapseDeprecated")
-    private fun openApp() {
-        val intent = Intent(this, MainActivity::class.java)
-            .setAction(MainActivity.ACTION_CONNECT_LAST)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun open(target: Intent) {
+        val intent = target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(
                 PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT),

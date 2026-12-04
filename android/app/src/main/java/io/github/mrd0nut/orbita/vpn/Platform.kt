@@ -24,7 +24,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Process
 import android.system.OsConstants
-import android.util.Log
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.ConnectionOwner
@@ -92,7 +91,7 @@ interface OrbitaPlatform : PlatformInterface {
             owner.setAndroidPackageNames(StringArray(packages?.toList()?.iterator() ?: emptyList<String>().iterator()))
             return owner
         } catch (e: Exception) {
-            Log.e("PlatformInterface", "findConnectionOwner", e)
+            Logs.fail("PlatformInterface", "findConnectionOwner", e)
             throw e
         }
     }
@@ -139,7 +138,7 @@ interface OrbitaPlatform : PlatformInterface {
             runCatching {
                 boxInterface.mtu = networkInterface.mtu
             }.onFailure {
-                Log.e("PlatformInterface", "failed to get mtu for interface ${boxInterface.name}", it)
+                Logs.fail("PlatformInterface", "failed to get mtu", it)
             }
             boxInterface.addresses =
                 StringArray(networkInterface.interfaceAddresses.mapTo(mutableListOf()) { it.toPrefix() }.iterator())
@@ -178,7 +177,7 @@ interface OrbitaPlatform : PlatformInterface {
 
     override fun sendNotification(notification: Notification) {
         // libbox avisa así de cosas de su interior; Órbita solo muestra su propia notificación.
-        Log.i("sing-box", "notification: ${notification.title} — ${notification.body}")
+        Logs.debug("sing-box") { "notification: ${notification.title} — ${notification.body}" }
     }
 
     override fun cancelNotification(identifier: String, typeID: Int) {

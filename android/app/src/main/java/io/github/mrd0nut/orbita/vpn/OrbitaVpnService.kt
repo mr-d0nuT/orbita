@@ -145,7 +145,7 @@ class OrbitaVpnService : VpnService(), OrbitaPlatform, CommandServerHandler {
         true
     } catch (e: Exception) {
         // Android 14+: systemExempted sin el permiso de VPN concedido → ForegroundServiceTypeNotAllowedException.
-        Log.e(TAG, "startForeground", e)
+        Logs.fail(TAG, "startForeground", e)
         false
     }
 
@@ -190,7 +190,7 @@ class OrbitaVpnService : VpnService(), OrbitaPlatform, CommandServerHandler {
                 try {
                     op()
                 } catch (e: Throwable) {
-                    Log.e(TAG, "op", e)
+                    Logs.fail(TAG, "op", e)
                 } finally {
                     pending.decrementAndGet()
                     mainHandler.post { settle() }
@@ -198,7 +198,7 @@ class OrbitaVpnService : VpnService(), OrbitaPlatform, CommandServerHandler {
             }
         } catch (e: Exception) {
             pending.decrementAndGet()
-            Log.w(TAG, "servicio ya cerrado: ${e.message}")
+            Logs.fail(TAG, "servicio ya cerrado", e)
         }
     }
 
@@ -231,7 +231,7 @@ class OrbitaVpnService : VpnService(), OrbitaPlatform, CommandServerHandler {
                 commandServer = it
             }
         } catch (e: Exception) {
-            Log.e(TAG, "command server", e)
+            Logs.fail(TAG, "command server", e)
             teardown()
             VpnController.dispatch(VpnEvent.EngineFailed(seq, e.message))
             return
@@ -242,7 +242,7 @@ class OrbitaVpnService : VpnService(), OrbitaPlatform, CommandServerHandler {
             server.startOrReloadService(saved.config, OverrideOptions())
         } catch (e: Exception) {
             // La unión de sublistas que pasaron el check por separado no se re-comprueba: aquí se ve.
-            Log.e(TAG, "startOrReloadService", e)
+            Logs.fail(TAG, "startOrReloadService", e)
             teardown()
             VpnController.dispatch(VpnStates.startFailure(seq, e.message))
             return
@@ -317,12 +317,12 @@ class OrbitaVpnService : VpnService(), OrbitaPlatform, CommandServerHandler {
                 is TunOp.AllowApp -> try {
                     builder.addAllowedApplication(op.pkg)
                 } catch (e: NameNotFoundException) {
-                    Log.e(TAG, "addAllowedApplication failed", e)
+                    Logs.fail(TAG, "addAllowedApplication failed", e)
                 }
                 is TunOp.DisallowApp -> try {
                     builder.addDisallowedApplication(op.pkg)
                 } catch (e: NameNotFoundException) {
-                    Log.e(TAG, "addDisallowedApplication failed", e)
+                    Logs.fail(TAG, "addDisallowedApplication failed", e)
                 }
                 is TunOp.SetHttpProxy -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     builder.setHttpProxy(ProxyInfo.buildDirectProxy(op.proxy.server, op.proxy.port, op.proxy.bypass))
@@ -357,7 +357,7 @@ class OrbitaVpnService : VpnService(), OrbitaPlatform, CommandServerHandler {
     }
 
     override fun writeDebugMessage(message: String?) {
-        Log.d("sing-box", message ?: "")
+        Logs.debug("sing-box") { message ?: "" }
     }
 
     override fun connectSSHAgent(): Int = -1
