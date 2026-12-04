@@ -192,4 +192,17 @@ class BridgeProtocolTest {
         gate.begin(); gate.end()
         assertTrue(gate.allow(VpnState()))
     }
+
+    @Test fun errorWithoutMessageIsNotAResultAndEndsAfterARealOne() {
+        var now = 1L
+        val gate = PushGate { now }
+        gate.begin()
+        assertFalse(gate.allow(VpnState(Phase.Error)))              // restos de borrar un error de fase Error
+        assertFalse(gate.allow(VpnState(Phase.Idle)))
+        assertTrue(gate.allow(VpnState(Phase.Error, error = "No se pudo arrancar la conexión.")))
+        assertTrue(gate.allow(VpnState()))                           // cerrada la espera, pasa todo
+        gate.begin()
+        gate.end()                                                    // parada pedida desde fuera / página recargada
+        assertTrue(gate.allow(VpnState()))
+    }
 }

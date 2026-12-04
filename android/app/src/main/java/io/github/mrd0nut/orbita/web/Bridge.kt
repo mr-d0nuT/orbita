@@ -149,6 +149,14 @@ class Bridge(
     /** La página se recargó: el canal anterior ya no vale. */
     fun pageReloaded() {
         reply = null
+        gate.end()
+    }
+
+    /** Alguien pidió parar (notificación, tile, la propia página): se acaba la espera y la página se entera ya. */
+    fun stopRequested() {
+        seq.incrementAndGet()
+        gate.end()
+        push(VpnController.state.value)
     }
 
     fun close() {

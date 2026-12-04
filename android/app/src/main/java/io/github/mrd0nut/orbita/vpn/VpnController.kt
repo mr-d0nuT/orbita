@@ -16,7 +16,10 @@ import io.github.mrd0nut.orbita.core.ConfigBuilder
 import io.github.mrd0nut.orbita.core.ShareLink
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.SetupOptions
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
@@ -36,6 +39,10 @@ object VpnController {
     private var connectingSince = 0L
     private val _state = MutableStateFlow(VpnState())
     val state: StateFlow<VpnState> = _state.asStateFlow()
+
+    private val _stopRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Cada vez que alguien (página, notificación, tile) pide parar: la interfaz lo usa para no quedarse en «Conectando…». */
+    val stopRequests: SharedFlow<Unit> = _stopRequests.asSharedFlow()
 
     /** País de la conexión en curso o la última pedida (para notificación y tile). */
     @Volatile var meta: ConnMeta? = null
@@ -77,6 +84,7 @@ object VpnController {
 
     fun stop(ctx: Context) {
         remember(ctx)
+        _stopRequests.tryEmit(Unit)
         dispatch(VpnEvent.StopRequested)
         OrbitaVpnService.current?.requestStop()
     }

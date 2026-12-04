@@ -107,7 +107,7 @@ object VpnStates {
             is VpnEvent.Groups ->
                 if (current(e.seq) && s.phase == Phase.Connected) m.copy(state = s.copy(activeTag = e.activeTag, delays = e.delays)) else m
             VpnEvent.ClearError ->
-                if ((s.phase == Phase.Idle || s.phase == Phase.Error) && s.error != null) m.copy(state = s.copy(error = null)) else m
+                if ((s.phase == Phase.Idle || s.phase == Phase.Error) && s.error != null) m.copy(state = VpnState(Phase.Idle)) else m
             is VpnEvent.Traffic ->
                 if (current(e.seq) && s.phase == Phase.Connected) m.copy(state = s.copy(upBytes = e.up, downBytes = e.down)) else m
         }

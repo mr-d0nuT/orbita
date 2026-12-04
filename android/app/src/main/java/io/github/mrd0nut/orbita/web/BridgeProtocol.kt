@@ -165,7 +165,8 @@ class PushGate(private val clock: () -> Long = { System.currentTimeMillis() }) {
     @Synchronized fun allow(s: VpnState): Boolean {
         if (since == 0L) return true
         if (clock() - since > MAX_WAIT_MS) { since = 0L; return true }   // por si el resultado se perdiera
-        val result = s.phase != Phase.Idle || s.error != null
+        // «Error» sin mensaje no es un resultado: es el borrado del error anterior y nunca debe cancelar el intento.
+        val result = (s.phase != Phase.Idle && s.phase != Phase.Error) || s.error != null
         if (result) since = 0L
         return result
     }

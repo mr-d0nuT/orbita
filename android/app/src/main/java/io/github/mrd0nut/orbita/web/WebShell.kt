@@ -202,6 +202,7 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
 
         // El estado real de la VPN va a la página cada vez que cambia (también si lo cambia el tile).
         scope.launch { VpnController.state.collect { bridgeImpl.push(it) } }
+        scope.launch { VpnController.stopRequests.collect { bridgeImpl.stopRequested() } }
         wv.loadUrl(BridgeProtocol.PAGE_URL)
     }
 
