@@ -13,6 +13,7 @@ on:
       - 'icons/**'
       - 'tests/fixtures/**'
       - '.github/workflows/android.yml'
+      - '.github/scripts/**'
     tags: ['android-v*']
   workflow_dispatch:
 
@@ -259,3 +260,153 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 30
+
+  # Prueba de punta a punta en un emulador Android 14 (x86_64): la app DEBUG (con el gancho de adb) conecta
+  # de verdad con servidores públicos que el robot ya avaló y se comprueba desde dentro del túnel el país
+  # de salida. Ver .github/scripts/e2e.sh.
+  e2e:
+    needs: libbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Descargar AAR
+        uses: actions/download-artifact@v4
+        with:
+          name: libbox-aar
+          path: android/app/libs
+
+      - name: Compilar APK debug (x86_64)
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Localizar el APK
+        run: |
+          set -euo pipefail
+          apk=$(find android/app/build/outputs/apk/debug -name '*x86_64*.apk' | head -n1)
+          [[ -n "$apk" ]] || { echo "::error::No hay APK debug x86_64"; find android/app/build/outputs -name '*.apk'; exit 1; }
+          echo "E2E_APK=$GITHUB_WORKSPACE/$apk" >> "$GITHUB_ENV"
+          ls -la "$apk"
+
+      # Enlaces reales: listas públicas ∩ servidores con veredicto ok del robot, de un país distinto al del runner.
+      - name: Elegir enlaces con veredicto ok de otro país
+        run: |
+          set -euo pipefail
+          mkdir -p e2e-out
+          node .github/scripts/pick-links.mjs "$RUNNER_TEMP/links.txt" "$RUNNER_TEMP/e2e.env"
+          cat "$RUNNER_TEMP/e2e.env"
+
+      - name: Activar KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulador y prueba
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        env:
+          APK: ${{ env.E2E_APK }}
+          LINKS: ${{ runner.temp }}/links.txt
+          E2E_ENV: ${{ runner.temp }}/e2e.env
+          OUT: ${{ github.workspace }}/e2e-out
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          script: bash .github/scripts/e2e.sh
+
+      - name: Resumen de la evidencia
+        if: always()
+        run: |
+          if [ -f e2e-out/evidencia.txt ]; then { echo '## Evidencia e2e'; echo '```'; cat e2e-out/evidencia.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Subir logcat y capturas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-evidencia
+          path: e2e-out/
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 30
+
+  # Publica el release SOLO con una etiqueta android-v*: APK firmados (ya verificados en `apk`) y notas en español.
+  release:
+    if: startsWith(github.ref, 'refs/tags/android-v')
+    needs: [apk, e2e]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Descargar los APK firmados
+        uses: actions/download-artifact@v4
+        with:
+          name: orbita-apk
+          path: dist
+
+      - name: Comprobar los APK
+        run: |
+          set -euo pipefail
+          ver="${TAG#android-v}"
+          ls -la dist
+          for abi in arm64-v8a x86_64; do
+            [[ -f "dist/orbita-${ver}-${abi}.apk" ]] || { echo "::error::Falta dist/orbita-${ver}-${abi}.apk (APK sin firmar o de otra versión)"; exit 1; }
+          done
+          if ls dist | grep -q -- '-debug'; then echo "::error::Hay APK de depuración: no se publica"; exit 1; fi
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Notas de instalación
+        run: |
+          ver="${TAG#android-v}"
+          cat > notes.md <<NOTES
+          # Órbita para Android ${ver}
+
+          VPN gratis por país: eliges un país en el globo y Órbita conecta con el servidor gratuito más rápido para ti.
+
+          ## Qué archivo descargar
+
+          - **orbita-${ver}-arm64-v8a.apk**: el que necesitas en casi todos los móviles y tabletas (Android de 64 bits).
+          - **orbita-${ver}-x86_64.apk**: solo para emuladores y algunos Chromebook.
+
+          ## Cómo instalarla
+
+          1. Descarga el APK desde el navegador del móvil y ábrelo.
+          2. Si Android lo pide, **permite instalar apps de origen desconocido** para tu navegador (Ajustes, Apps, Acceso especial, Instalar apps desconocidas).
+          3. Puede salir un aviso de **Play Protect** («app no reconocida»): es porque Órbita no está en Google Play. Pulsa **Más detalles** y después **Instalar igualmente**.
+          4. Abre Órbita, elige un país y pulsa conectar. **La primera vez Android te pedirá permiso para crear una conexión VPN**: acéptalo (sin él no puede proteger la conexión).
+
+          Necesita Android 7.0 o superior.
+
+          ## Aviso
+
+          Los servidores son de desconocidos: pueden ver qué webs visitas, no el contenido de las webs con candado (https). No los uses para el banco ni para nada sensible.
+
+          Los APK van firmados; las huellas SHA-256 están en SHA256SUMS.txt. Licencia GPL-3.0.
+          NOTES
+
+      - name: Crear el release
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/*.apk dist/SHA256SUMS.txt \
+            --verify-tag --title "Órbita para Android ${TAG#android-v}" --notes-file notes.md

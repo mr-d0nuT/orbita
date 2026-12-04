@@ -9,6 +9,19 @@
 > La app está en construcción. Mientras tanto puedes ver el diseño aquí:
 > **[vista previa del diseño](https://mr-d0nut.github.io/orbita/design/direccion-a.html)**
 
+## 📱 Descargar para Android
+
+La app de Android conecta de verdad: crea la VPN en tu móvil (sin Hiddify ni otras apps).
+
+### **[Descargar la última versión](https://github.com/mr-d0nuT/orbita/releases/latest)**
+
+1. En esa página, baja **`orbita-…-arm64-v8a.apk`** (vale para casi todos los móviles; el `x86_64` es solo para emuladores).
+2. Ábrelo desde el navegador. Si Android lo pide, **permite instalar apps de origen desconocido** para ese navegador.
+3. Puede salir un aviso de **Play Protect** («app no reconocida»): pulsa **Más detalles → Instalar igualmente** (Órbita no está en Google Play).
+4. Abre Órbita, elige un país y conecta. **La primera vez Android te pedirá permiso para crear una VPN**: acéptalo.
+
+Necesita Android 7.0 o superior.
+
 ## Instalarla en tu dispositivo
 
 - **iPhone / iPad:** ábrela en Safari → botón Compartir → «Añadir a pantalla de inicio».

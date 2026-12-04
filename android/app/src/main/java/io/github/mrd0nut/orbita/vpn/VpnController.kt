@@ -84,8 +84,8 @@ object VpnController {
 
     fun stop(ctx: Context) {
         remember(ctx)
-        _stopRequests.tryEmit(Unit)
         dispatch(VpnEvent.StopRequested)
+        _stopRequests.tryEmit(Unit)
         OrbitaVpnService.current?.requestStop()
     }
 

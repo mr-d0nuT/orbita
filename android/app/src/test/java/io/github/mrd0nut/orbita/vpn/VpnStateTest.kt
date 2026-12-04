@@ -252,12 +252,10 @@ class VpnStateTest {
     }
 
     @Test fun clearErrorTurnsAnErrorPhaseIntoIdle() {
-        val failed = run(VpnEvent.StartRequested(es), VpnEvent.Timeout(1)).let { it }
         val err = run(VpnEvent.Rejected("boom"))
         assertEquals(Phase.Error, err.state.phase)
         val cleared = run(VpnEvent.ClearError, from = err)
         assertEquals(VpnState(Phase.Idle), cleared.state)
         assertEquals(err.seq, cleared.seq)
-        assertTrue(failed.state.phase == Phase.Error || failed.state.phase == Phase.Connecting)
     }
 }

@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Message
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -139,7 +140,10 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
                 // webkit 1.18: las URIs opacas (about:blank, data:, blob:) dan NullPointerException en el loader.
                 if (!UrlPolicy.isAppAsset(url.toString())) return null
                 return try {
-                    loader.shouldInterceptRequest(url)
+                    val r = loader.shouldInterceptRequest(url)
+                    // Solo debug (prueba en emulador): qué recursos de la web se sirven y cuáles faltan.
+                    Logs.debug(TAG) { "asset ${if (r != null) "ok" else "MISS"} ${url.path}" }
+                    r
                 } catch (e: Exception) {
                     Logs.fail(TAG, "assets", e)
                     null
@@ -151,6 +155,17 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
 
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 bridgeImpl.pageReloaded()
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (!BuildConfig.DEBUG) return
+                Log.i(TAG, "page finished")
+                // Solo debug: unos segundos después, qué ha pintado la página (el motor ya habrá contestado).
+                view.postDelayed({
+                    view.evaluateJavascript("(function(){var s=document.getElementById('status');return document.title+'|'+(s?s.textContent:'sin #status')})()") {
+                        Log.i(TAG, "page probe $it")
+                    }
+                }, 8000)
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -168,6 +183,12 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
             }
         }
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                // Solo debug: la consola de la página a logcat (la prueba de emulador busca errores JS).
+                Logs.debug(TAG) { "console ${m.messageLevel()} ${m.sourceId()?.substringAfterLast('/')}:${m.lineNumber()} ${m.message()}" }
+                return true
+            }
+
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
                 if (!isUserGesture) return false
                 // Ventana temporal sin interfaz: solo sirve para leer la URL y mandarla al sistema.
