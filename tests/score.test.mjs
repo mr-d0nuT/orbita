@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scoreServer, summarizeCountry, pickAuto, opinionUsable, nextRung } from '../js/shared/score.js';
+import { scoreServer, summarizeCountry, pickAuto, opinionUsable, nextRung, nextBatch, noServersRung } from '../js/shared/score.js';
 
 const H = 3600e3;
 const now = 1_800_000_000_000;
@@ -155,4 +155,27 @@ test('scoring and summaries survive partial remote data', () => {
   assert.deepEqual(v.video, { netflix: false, youtube: false });
   assert.deepEqual(v.vias, { vpn: 2, vpngate: 0, tor: 0 });
   assert.equal(summarizeCountry('DE', undefined, {}, ctx).total, 0);
+});
+
+test('nextBatch gives a different batch each time and wraps around when little is left', () => {
+  const best = Array.from({ length: 30 }, (_, i) => ({ fp: `f${i}` }));
+  const failed = new Set();
+  const seen = new Set();
+  for (let round = 0; round < 3; round++) {
+    const b = nextBatch(best, failed);
+    assert.equal(b.length, 10);
+    for (const v of b) { assert.ok(!seen.has(v.fp), `${v.fp} repeated`); seen.add(v.fp); failed.add(v.fp); }
+  }
+  assert.equal(seen.size, 30);
+  const again = nextBatch(best, failed);                  // todo agotado: vuelve a empezar
+  assert.equal(again[0].fp, 'f0');
+  assert.equal(failed.size, 0);
+  assert.deepEqual(nextBatch([{ fp: 'a' }, { fp: 'b' }], new Set(['a'])).map((v) => v.fp), ['a', 'b']);   // quedaría 1 < 3 -> vuelta
+  assert.deepEqual(nextBatch([], new Set()), []);
+});
+
+test('noServersRung picks the next route for a country without v2ray servers', () => {
+  assert.equal(noServersRung({ hasVpngate: true, hasTor: true }), 'vpngate');
+  assert.equal(noServersRung({ hasVpngate: false, hasTor: true }), 'tor');
+  assert.equal(noServersRung({ hasVpngate: false, hasTor: false }), 'other-country');
 });

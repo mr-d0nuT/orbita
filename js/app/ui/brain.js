@@ -79,7 +79,7 @@ export function createBrain({ body }) {
       h('div', { class: 'why-h' },
         h('span', { class: 'flag-ball' }, flag(eff)),
         h('div', { class: 'why-id' }, h('b', {}, `${countryName(eff)} · nº 1`), h('small', {}, `${s.host}:${s.port}`)),
-        h('div', { class: 'score' }, String(state.best.length), h('small', {}, 'mejores'))),
+        h('div', { class: 'score' }, String(Math.min(state.best.length, 10)), h('small', {}, 'mejores'))),
       ...fs.map((f) => h('div', { class: 'factor' },
         h('span', {}, f.text), h('span', {}, `${f.pts >= 0 ? '+' : '−'}${Math.round(Math.abs(f.pts))}`),
         h('span', { class: 'bar' }, h('i', { style: `width:${Math.max(3, Math.min(100, (Math.max(f.pts, 0) / f.max) * 100))}%` })))),

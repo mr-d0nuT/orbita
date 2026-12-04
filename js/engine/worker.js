@@ -18,7 +18,7 @@ const MIN = 60e3;
 const EVERY_VISIBLE = 5 * MIN;
 const EVERY_HIDDEN = 15 * MIN;
 const POST_EVERY_MS = 500;
-const BEST_N = 10;
+const BEST_N = 30;                       // la interfaz reparte lotes de 10 y salta los ya fallidos
 const VPNGATE_N = 20;
 const FIRST_COUNTRIES = 3;               // países cuyos archivos se bajan en el primer pintado
 const DEFAULT_CANDIDATES = ['DE', 'NL', 'FR'];
@@ -54,8 +54,13 @@ export function keepOrPick(countries, prev, opts) {
   return top.score - cur.score >= Math.max(PICK_MARGIN * Math.abs(cur.score), 5) ? raw : prev;
 }
 
+const SWEEP_EVERY = 24 * 3600e3;          // la memoria de servidores se poda como mucho una vez al día
+const SWEEP_MAX_AGE = 30 * 24 * 3600e3;   // y se borra lo que lleva más de 30 días sin ningún dato nuevo
+const CFG_TRIES = 3;
+const CFG_RETRY_MS = 30e3;                // si fuentes.json sigue sin llegar, se reintenta con el temporizador
+
 export function createEngine({
-  cfg: cfgOpt, getCfg, fetchFn, memory, now = Date.now, post, timers = null, probeTimeoutMs = 4000,
+  cfg: cfgOpt, getCfg, fetchFn, memory, now = Date.now, post, timers = null, probeTimeoutMs = 4000, cfgBackoffMs = 400,
 }) {
   let cfg = cfgOpt ?? null;
   const servers = new Map();           // fp -> ServerView (mutado en sitio)
@@ -226,6 +231,7 @@ export function createEngine({
     }
     return {
       phase, updatedAt: dataAge ?? ctx.now, countries, selected, autoPick, best, vpngate, subUrl,
+      loadingEff: Boolean(eff && inflight.has(eff)),
       tor: Object.fromEntries(Object.entries(tor).map(([cc, t]) => [cc, { ...t }])),
       censor: ctx.censor,
       brain: {
@@ -368,7 +374,7 @@ export function createEngine({
     lastError = null;
     try { await fn(); } catch (e) { lastError = String(e?.message ?? e).slice(0, 120) || 'error'; }
     try { settle(); } catch { /* post roto: nada que hacer */ }
-    arm(wantsFull ? 5000 : undefined);
+    arm(wantsFull ? 5000 : !inited ? CFG_RETRY_MS : undefined);
   }
 
   async function fullCycle() {
@@ -387,8 +393,9 @@ export function createEngine({
     await probeCycle({ quick: true });
   }
 
+  // Sin fuentes.json todavía (primer arranque sin red) el ciclo es la propia inicialización: se reintenta sola.
   function requestFull() {
-    if (!queuedFull) queuedFull = enqueue(() => { queuedFull = null; return job(fullCycle); });
+    if (!queuedFull) queuedFull = enqueue(() => { queuedFull = null; return job(inited ? fullCycle : init); });
     return queuedFull;
   }
 
@@ -398,10 +405,29 @@ export function createEngine({
     timer = timers.set(() => { timer = null; requestFull(); }, ms);
   }
 
+  // fuentes.json: varios intentos con espera creciente; si no llega, el error sale al estado y el temporizador lo reintenta.
+  async function ensureCfg() {
+    for (let i = 0; !cfg && i < CFG_TRIES; i++) {
+      try { cfg = await getCfg(); } catch (e) {
+        if (i === CFG_TRIES - 1) throw e;
+        await new Promise((r) => setTimeout(r, cfgBackoffMs * 2 ** i));
+      }
+    }
+  }
+
+  async function sweepMemory() {
+    try {
+      const last = await memory.getPref('sweptAt');
+      if (Number.isFinite(last) && now() - last < SWEEP_EVERY) return;
+      await memory.pruneServers(now() - SWEEP_MAX_AGE);
+      await pref('sweptAt', now());
+    } catch { /* sin memoria o sin poda: no pasa nada */ }
+  }
+
   async function init() {
     if (inited) return;
+    await ensureCfg();
     inited = true;
-    cfg = cfg ?? await getCfg();
     try {
       if (!selectedTouched) {
         const s = await memory.getPref('selected');
@@ -416,6 +442,7 @@ export function createEngine({
     phase = 'fetching';
     emit();
     await fetchSmall();
+    await sweepMemory();
     if (servers.size === 0) return;
     emit();
     await work();
@@ -437,8 +464,9 @@ export function createEngine({
         pref('selected', cc);
         if (!inited) return Promise.resolve();
         interrupt = true;
+        const loading = early();               // antes de emitir: el estado ya dice «cargando» este país
         emit();
-        return Promise.all([early(), enqueue(() => job(quickJob))]);
+        return Promise.all([loading, enqueue(() => job(quickJob))]);
       }
       case 'exit': {
         const prev = derive().eff;
@@ -446,8 +474,8 @@ export function createEngine({
         const l = msg.loc;
         userLoc = Array.isArray(l) && l.length === 2 && l.every(Number.isFinite) ? [l[0], l[1]] : null;
         if (!inited) return Promise.resolve();
+        if (derive().eff !== prev) { interrupt = true; const loading = early(); emit(); return Promise.all([loading, enqueue(() => job(quickJob))]); }
         emit();
-        if (derive().eff !== prev) { interrupt = true; return Promise.all([early(), enqueue(() => job(quickJob))]); }
         return Promise.resolve();
       }
       case 'visibility':

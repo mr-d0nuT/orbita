@@ -258,7 +258,7 @@ test('probes faster than the physics floor are blocked: not responding, no bestM
   await near.engine.handle({ type: 'init' });
   for (const cc of ['DE', 'FR']) {
     const c = far.last().countries.find((x) => x.cc === cc), n = near.last().countries.find((x) => x.cc === cc);
-    assert.ok(n.responding > 0 && n.bestMs <= 88, `near ${cc}`);
+    assert.ok(n.responding > 0 && n.bestMs <= 88, `near ${cc} ${JSON.stringify(n)}`);
     assert.ok(c.responding < n.responding, `far ${cc} responds less`);
     assert.ok(c.bestMs === null || c.bestMs >= 100, `far ${cc} bestMs ${c.bestMs} is above the floor`);
   }
@@ -309,4 +309,63 @@ test('hidden page: the first cycle probes only the quick batch and downloads no 
   assert.ok(!requests.includes('https://b0/All.txt'), 'the mixed list waits until the page is visible');
   const probes = requests.filter((u) => /^https:\/\/[a-z0-9.]+:\d+\/$/.test(u));
   assert.ok(probes.length > 0 && probes.length <= 30, `${probes.length} probes`);
+});
+
+// I3: the engine hands over enough servers for several different batches of 10
+test('best exposes up to 30 servers so the UI can hand out different batches', async () => {
+  const web = { 'https://r0/Countries/index.json': JSON.stringify({ countries: [{ file: 'Germany.txt' }] }) };
+  web['https://r0/Countries/Germany.txt'] = Array.from({ length: 45 }, (_, i) => link(500 + i, `de${i}.example`)).join('\n');
+  const c = { sources: [{ id: 'radikal', kind: 'v2ray-by-country', mirrors: ['https://r0'], index: 'Countries/index.json', pattern: 'Countries/{name}.txt' }] };
+  const fetchFn = async (url) => (url in web ? res(web[url]) : /^https:\/\/[a-z0-9.]+:\d+\/$/.test(url) ? { type: 'opaque' } : res('', 404));
+  let t = T0;
+  const engine = createEngine({ cfg: c, fetchFn, memory: createMemoryStore(), now: () => (t += 11), post: () => {} });
+  await engine.handle({ type: 'init' });
+  await engine.handle({ type: 'select', cc: 'DE' });
+  const s = engine.getState();
+  assert.equal(s.best.length, 30);
+  assert.equal(new Set(s.best.map((b) => b.fp)).size, 30);
+  assert.equal(s.loadingEff, false);
+});
+
+// I5: a failed fuentes.json download is retried (inside the job first, then by the timer), not abandoned
+test('fuentes.json that fails to load is retried with backoff and then by the timer', async () => {
+  const web = await makeWeb();
+  const armed = [];
+  const timers = { set: (fn, ms) => { armed.push({ fn, ms }); return armed.length; }, clear: () => {} };
+  let calls = 0;
+  let up = false;
+  const getCfg = async () => { calls++; if (!up && calls <= 1) throw new Error('offline'); if (!up) throw new Error('offline'); return cfg; };
+  const fetchFn = async (url) => (url in web ? res(web[url]) : /^https:\/\/[a-z0-9.]+:\d+\/$/.test(url) ? { type: 'opaque' } : res('', 404));
+  let t = T0;
+  const posts = [];
+  const engine = createEngine({ getCfg, fetchFn, memory: createMemoryStore(), now: () => (t += 11), post: (m) => posts.push(m), timers, cfgBackoffMs: 1 });
+  await engine.handle({ type: 'init' });
+  assert.equal(calls, 3, 'three attempts inside the job');
+  assert.equal(engine.getState().phase, 'error');
+  assert.equal(armed.at(-1).ms, 30e3, 'the timer is armed to try again');
+  up = true;
+  armed.at(-1).fn();                                   // salta el temporizador
+  await engine.handle({ type: 'probe' });              // y espera a que termine (se funde con el ciclo en cola)
+  await new Promise((r) => setTimeout(r, 50));
+  const s = engine.getState();
+  assert.ok(s.countries.length >= 4, 'sources loaded once fuentes.json arrived');
+  assert.notEqual(s.phase, 'error');
+});
+
+// D1
+test('server records not touched for 30 days are swept, at most once a day', async () => {
+  const web = await makeWeb();
+  const memory = createMemoryStore();
+  const old = { t: T0 - 40 * 24 * H, ms: 30 };
+  await memory.addProbe('aaaaaaaaaaaaaaaa', old);
+  await memory.addProbe('bbbbbbbbbbbbbbbb', { t: T0 - 2 * 24 * H, ms: 30 });
+  const { engine } = setup(web, { memory });
+  await engine.handle({ type: 'init' });
+  const got = await memory.getRecords(['aaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb']);
+  assert.ok(!got.has('aaaaaaaaaaaaaaaa') && got.has('bbbbbbbbbbbbbbbb'));
+  assert.ok(Number.isFinite(await memory.getPref('sweptAt')));
+  await memory.addProbe('cccccccccccccccc', old);
+  const again = setup(web, { memory });
+  await again.engine.handle({ type: 'init' });
+  assert.ok((await memory.getRecords(['cccccccccccccccc'])).has('cccccccccccccccc'), 'not swept twice in a day');
 });

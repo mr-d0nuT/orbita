@@ -7,7 +7,7 @@ import { detectPlatform } from './platform.js';
 import { handoffPlan, CLIENTS, isClient, clientsFor } from './handoff.js';
 import { safeUrl, waitLeft, openLink } from './deliver.js';
 import { homeUpdate, TRAVEL_GAP_MS } from './home.js';
-import { nextRung } from '../shared/score.js';
+import { nextRung, noServersRung, nextBatch } from '../shared/score.js';
 import { countryName, flag, CENTROIDS } from '../shared/geo.js';
 import { fmtMs, plausibleMs } from '../shared/latency.js';
 import { $, store } from './ui/dom.js';
@@ -50,6 +50,7 @@ const S = {
   pending: false, pendingOff: false,           // esperando a la otra app (conectar / desconectar)
   attempt: null,                               // { cc, fps } de la última entrega
   tried: {},                                   // triedBatches por país
+  failed: {},                                  // país -> Set de huellas de lotes que no funcionaron (cada «otro lote» es distinto)
   client: isClient(store.get('orbita.client')) ? store.get('orbita.client') : 'hiddify',
   censorChoice: censorSaved(), video: false,
   flowMsg: null, verifiedAt: null, verifying: false, lastGlobeKey: '',
@@ -57,6 +58,9 @@ const S = {
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // suelo físico de latencia; sin casa conocida, el suelo prudente de ubicación desconocida (no el país supuesto por el idioma)
 const lat = () => (S.homeKnown ? { userLoc: CENTROIDS[S.home] || null, userCC: S.home } : { userLoc: null, userCC: null });
+// Cómo se llama la app destino en los textos: con «Copiar enlaces» no hay app concreta.
+const appName = () => (S.client === 'copy' ? 'tu app' : CLIENTS[S.client].name);
+const failedSet = (cc) => (S.failed[cc] ??= new Set());
 const effCC = () => (S.eng ? (S.eng.selected === 'AUTO' ? S.eng.autoPick : S.eng.selected) : null);
 const clientOk = (id) => clientsFor(platform.os).some((c) => c.id === id);
 if (!clientOk(S.client)) S.client = 'hiddify';
@@ -182,7 +186,7 @@ function render() {
     robotUsable, connected: S.on && eff === S.onCC, loading, lat: lat(), home: S.home,
   });
   circuit.render({
-    on: S.on, rightText: S.on ? `vía ${CLIENTS[S.client].name}` : (e?.selected === 'AUTO' || !e ? 'Automático' : 'Elegido por ti'),
+    on: S.on, rightText: S.on ? (S.client === 'copy' ? 'con tus enlaces' : `vía ${CLIENTS[S.client].name}`) : (e?.selected === 'AUTO' || !e ? 'Automático' : 'Elegido por ti'),
     homeFlag: flag(S.home), homeName: countryName(S.home),
     srvFlag: shown ? flag(shown) : '', srvName: shown ? countryName(shown) : '', proto: best0?.proto || '', msText: shown ? fmtMs(cview?.bestMs, lat(), shown) : '—',
   });
@@ -196,8 +200,8 @@ function render() {
   if (S.flowMsg) ({ parts, sub } = S.flowMsg);
   else if (S.on) {
     parts = [{ t: 'Conectado', c: 'okc' }, { t: ` desde ${flag(shown)} ${countryName(shown)}` }];
-    sub = S.pendingOff ? `Apaga la VPN en ${CLIENTS[S.client].name} y vuelve aquí`
-      : `Vía ${CLIENTS[S.client].name}${best0 ? ' · ' + best0.proto : ''} · comprobado ${S.verifiedAt && Date.now() - S.verifiedAt < 90e3 ? 'ahora mismo' : 'hace un rato'}`;
+    sub = S.pendingOff ? `Apaga la VPN en ${appName()} y vuelve aquí`
+      : `${S.client === 'copy' ? 'Con tus enlaces' : 'Vía ' + CLIENTS[S.client].name}${best0 ? ' · ' + best0.proto : ''} · comprobado ${S.verifiedAt && Date.now() - S.verifiedAt < 90e3 ? 'ahora mismo' : 'hace un rato'}`;
   } else if (S.engineError) { parts = [{ t: 'El motor no arrancó' }]; sub = 'Recarga la página o prueba en otro navegador.'; }
   else if (loading) { parts = [{ t: 'Buscando servidores…' }]; sub = e?.brain?.known ? `${e.brain.known} conocidos, probándolos` : 'Descargando las listas'; }
   else if (!eff) { parts = [{ t: 'Sin proteger', c: null }, { t: ` · sales por ${countryName(S.home)}`, c: 'dim' }]; sub = e.phase === 'error' ? 'No se pudo llegar a las fuentes. Se reintentará solo.' : 'Aún no hay un país con servidores vivos.'; }
@@ -240,6 +244,7 @@ $('#orb').addEventListener('click', async () => {
   if (S.pendingOff) { S.pendingOff = false; schedule(); return; }
   if (S.on) { disconnect(); return; }
   const eff = effCC();
+  if (eff && S.eng && !S.eng.best?.length && noServers(eff)) { showNoServers(eff); return; }
   if (!eff || !S.eng?.best?.length) {
     send({ type: 'probe' });
     notice.toast(S.eng ? 'Aún no hay servidores listos. Probando…' : 'Aún estoy buscando servidores…');
@@ -250,10 +255,20 @@ $('#orb').addEventListener('click', async () => {
   handoff();
 });
 
+// País sin ningún servidor v2ray (Tor, VPN Gate o elegido en el globo) y sin descarga en curso.
+function noServers(eff) {
+  const c = S.eng.countries.find((x) => x.cc === eff);
+  return (!c || c.total === 0) && !S.eng.loadingEff && S.eng.phase !== 'fetching';
+}
+function showNoServers(eff) {
+  const next = noServersRung({ hasVpngate: (S.eng.vpngate || []).length > 0, hasTor: Boolean(S.eng.tor?.[eff]?.exits) });
+  flowSheet.showNoServers({ eff, next, onNext: (r) => escalate(r, eff), onOtras: () => openOtras() });
+}
+
 async function handoff() {
   const e = S.eng, eff = effCC();
   if (!e || !eff || !e.best.length) { notice.toast('Aún no hay servidores listos.'); return; }
-  const best = e.best;
+  const best = nextBatch(e.best, failedSet(eff));       // un lote distinto en cada intento
   const cl = CLIENTS[S.client];
   const plan = handoffPlan({ os: platform.os, standalone: platform.standalone, action: 'vpn', cc: eff, subUrl: safeUrl(e.subUrl), best, client: S.client, floor: lat() });
   S.handoffs[eff] = Date.now(); store.set('orbita.lastHandoff', JSON.stringify(S.handoffs));
@@ -266,12 +281,14 @@ async function handoff() {
   if (!r.copied && plan.primary.kind !== 'link') {
     flowSheet.showHandoff({ plan, country: eff, copied: false, onCheck: () => verify(true), onOtras: () => openOtras() });
   } else {
-    S.flowMsg = { parts: [{ t: `Abriendo ${cl.name}…` }], sub: S.client === 'copy' ? 'Pega los enlaces en tu app' : '«+» → «Desde el portapapeles» → conectar' };
+    S.flowMsg = S.client === 'copy'
+      ? { parts: [{ t: 'Enlaces copiados' }], sub: 'Pega los enlaces en tu app y conecta' }
+      : { parts: [{ t: `Abriendo ${cl.name}…` }], sub: '«+» → «Desde el portapapeles» → conectar' };
     render();
     if (plan.primary.kind === 'clipboard') flowSheet.showHandoff({ plan, country: eff, copied: r.copied, onCheck: () => verify(true), onOtras: () => openOtras() });
     else if (!(await waitLeft(1800)) && S.pending) flowSheet.showHandoff({ plan, country: eff, copied: r.copied, onCheck: () => verify(true), onOtras: () => openOtras() });
   }
-  if (S.pending) { S.flowMsg = { parts: [{ t: '¿Ya estás conectado?' }], sub: `Conecta en ${cl.name} y vuelve aquí: lo comprobaremos` }; render(); }
+  if (S.pending) { S.flowMsg = { parts: [{ t: '¿Ya estás conectado?' }], sub: S.client === 'copy' ? 'Pega los enlaces en tu app, conecta y vuelve aquí: lo comprobaremos' : `Conecta en ${cl.name} y vuelve aquí: lo comprobaremos` }; render(); }
 }
 
 function cancelPending(silent) {
@@ -322,10 +339,11 @@ async function verify(manual) {
     S.pending = false; S.flowMsg = null; toggle.pending(false);
     if (x && x.cc === att.cc) {
       if (att.fps.length) send({ type: 'verified', fps: att.fps, cc: att.cc, ok: true });
-      S.tried[att.cc] = 0;
+      S.tried[att.cc] = 0; S.failed[att.cc]?.clear();
       celebrate(att.cc);
     } else {
       S.tried[att.cc] = (S.tried[att.cc] || 0) + 1;
+      for (const fp of att.fps) failedSet(att.cc).add(fp);      // sea cual sea el motivo, el siguiente lote es otro
       // salió por un tercer país: esos servidores no sirven para éste; si sigue en casa, aún no se conectó
       if (x && x.cc !== S.home && att.fps.length) send({ type: 'verified', fps: att.fps, cc: x.cc, ok: false });
       const next = nextRung({ triedBatches: S.tried[att.cc], censor: Boolean(S.eng?.censor), hasVpngate: Boolean(S.eng?.vpngate?.length), hasTor: Boolean(S.eng?.tor?.[att.cc]?.exits) });

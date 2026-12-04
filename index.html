@@ -258,6 +258,13 @@
       existing.style.cursor = 'pointer';
       existing.title = 'mr_d0nuT';
       existing.addEventListener('click', function () { show(true); });
+      // enfocable con teclado: Intro o Espacio lo abren como el clic
+      existing.tabIndex = 0;
+      existing.setAttribute('role', 'button');
+      existing.setAttribute('aria-label', 'Acerca de mr_d0nuT');
+      existing.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); show(true); }
+      });
     } else {
       document.body.appendChild(badge);
       badge.addEventListener('click', function () { show(true); });

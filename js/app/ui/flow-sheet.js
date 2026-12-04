@@ -25,6 +25,20 @@ export function createFlowSheet({ sheets }) {
           onOtras ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { sheets.close(); onOtras(); } }, 'Probar otra app o vía') : null));
       sheets.open('sheetFlow');
     },
+    // El país no tiene servidores v2ray (solo Tor, o elegido en el globo): sin lote que copiar, siguiente vía.
+    showNoServers({ eff, next, onNext, onOtras }) {
+      title.textContent = `Sin servidores v2ray en ${countryName(eff)}`;
+      sub.textContent = `${flag(eff)} ${countryName(eff)}: no hay nada que copiar para este país`;
+      const n = NEXT[next] || NEXT['other-country'];
+      fill(body,
+        h('p', { class: 'lead' }, 'Las listas no traen servidores de este país. Puedes usar otra vía o elegir otro país.'),
+        h('div', { class: 'next-card' }, h('span', { class: 'sec-h' }, 'Siguiente paso'), h('b', {}, n.title), h('p', {}, n.desc),
+          h('div', { class: 'btns' }, h('button', { class: 'btn primary', type: 'button', onclick: () => { sheets.close(); onNext(next); } }, n.cta),
+            next !== 'other-country' ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { sheets.close(); onNext('other-country'); } }, 'Elegir otro país') : null,
+            onOtras ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { sheets.close(); onOtras(); } }, 'Ver otras vías') : null,
+            h('button', { class: 'btn ghost', type: 'button', 'data-close': '' }, 'Ahora no'))));
+      sheets.open('sheetFlow');
+    },
     // exit: { cc } | null (sin respuesta)
     showMismatch({ exit, eff, next, userCC, onNext, onOtras }) {
       const want = `${flag(eff)} ${countryName(eff)}`;

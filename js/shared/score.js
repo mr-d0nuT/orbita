@@ -133,3 +133,17 @@ export function nextRung({ triedBatches, censor, hasVpngate, hasTor }) {
   if (hasTor) return 'tor';
   return 'other-country';
 }
+
+// País sin servidores v2ray (solo Tor, o elegido en el globo): no hay lote que copiar, el siguiente paso es otra vía.
+export function noServersRung({ hasVpngate, hasTor }) {
+  return hasVpngate ? 'vpngate' : hasTor ? 'tor' : 'other-country';
+}
+
+// Un lote distinto cada vez: de `best` (ordenado) se saltan los que ya fallaron (`failed`: Set de huellas).
+// Si quedan menos de `min`, se da la vuelta (se vacía `failed`) para no dejar al usuario sin nada.
+export function nextBatch(best, failed, { size = 10, min = 3 } = {}) {
+  const list = Array.isArray(best) ? best : [];
+  let pool = list.filter((v) => !failed.has(v.fp));
+  if (pool.length < Math.min(min, list.length)) { failed.clear(); pool = list; }
+  return pool.slice(0, size);
+}
