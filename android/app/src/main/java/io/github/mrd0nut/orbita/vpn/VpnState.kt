@@ -44,6 +44,8 @@ sealed interface VpnEvent {
     data class ServiceGone(val seq: Long) : VpnEvent
     data class Groups(val seq: Long, val activeTag: String?, val delays: Map<String, Int>) : VpnEvent
     data class Traffic(val seq: Long, val up: Long, val down: Long) : VpnEvent
+    /** Empieza un intento nuevo desde la interfaz: el error viejo ya no cuenta (así un fallo igual después es un suceso nuevo). */
+    data object ClearError : VpnEvent
 }
 
 /** Estado + número de arranque vigente. */
@@ -104,6 +106,8 @@ object VpnStates {
                 } else m
             is VpnEvent.Groups ->
                 if (current(e.seq) && s.phase == Phase.Connected) m.copy(state = s.copy(activeTag = e.activeTag, delays = e.delays)) else m
+            VpnEvent.ClearError ->
+                if ((s.phase == Phase.Idle || s.phase == Phase.Error) && s.error != null) m.copy(state = s.copy(error = null)) else m
             is VpnEvent.Traffic ->
                 if (current(e.seq) && s.phase == Phase.Connected) m.copy(state = s.copy(upBytes = e.up, downBytes = e.down)) else m
         }

@@ -458,7 +458,7 @@ function onNativeMsg(m) {
   if (m.t === 'back') {                              // botón Atrás de Android: primero se cierra lo que esté abierto
     const open = Boolean(sheets.current);
     if (open) sheets.close();
-    nativeBackResult(open);
+    nativeBackResult(open, m.id);
     return;
   }
   if (m.t !== 'state') return;                       // 'explore' y 'exit': ganchos del Explorador (4b), sin uso todavía

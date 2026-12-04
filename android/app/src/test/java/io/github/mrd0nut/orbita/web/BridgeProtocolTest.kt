@@ -148,14 +148,48 @@ class BridgeProtocolTest {
     }
 
     @Test fun backResultAndBackMessage() {
-        assertEquals(BridgeMsg.BackResult(true), BridgeProtocol.parse("""{"t":"backResult","handled":true}"""))
-        assertEquals(BridgeMsg.BackResult(false), BridgeProtocol.parse("""{"t":"backResult"}"""))
-        assertEquals("back", JSONObject(BridgeProtocol.BACK_MESSAGE).getString("t"))
+        assertEquals(BridgeMsg.BackResult(3, true), BridgeProtocol.parse("""{"t":"backResult","id":3,"handled":true}"""))
+        assertEquals(BridgeMsg.BackResult(-1, false), BridgeProtocol.parse("""{"t":"backResult"}"""))
+        assertEquals(5, JSONObject(BridgeProtocol.backMessage(5)).getInt("id"))
+        assertEquals("back", JSONObject(BridgeProtocol.backMessage(5)).getString("t"))
     }
 
     @Test fun identicalErrorStatesEncodeIdentically() {
         // El puente empuja el estado tras cada intento aunque no cambie: el texto es el mismo y la página lo trata igual.
         val e = VpnState(Phase.Idle, error = "Has cancelado el permiso de VPN.")
         assertEquals(BridgeProtocol.encodeState(e, emptyMap()), BridgeProtocol.encodeState(e.copy(), emptyMap()))
+    }
+
+    @Test fun denyThenConnectAgainThenDenyReachesThePageTwiceWithoutCancellingTheSecondAttempt() {
+        var now = 1_000L
+        val gate = PushGate { now }
+        val denied = VpnState(Phase.Idle, error = "Has cancelado el permiso de VPN.")
+        val pushed = ArrayList<VpnState>()
+        fun emit(s: VpnState) { if (gate.allow(s)) pushed.add(s) }
+
+        // Primer intento: se pide, el usuario cancela.
+        gate.begin(); emit(VpnState()); emit(denied)
+        // Segundo intento: la interfaz lo pide; se borra el error viejo y el aviso del sistema sigue abierto.
+        now += 5_000
+        gate.begin()
+        emit(VpnState())                       // ClearError: NO debe llegar a la página
+        assertEquals(listOf(denied), pushed)   // solo el primer fallo, nada del «limpiado»
+        emit(denied)                           // segunda cancelación: ahora sí llega
+        assertEquals(listOf(denied, denied), pushed)
+    }
+
+    @Test fun gateLetsRealResultsThroughAndExpires() {
+        var now = 10L
+        val gate = PushGate { now }
+        gate.begin()
+        assertFalse(gate.allow(VpnState()))
+        assertTrue(gate.allow(VpnState(Phase.Connecting, cc = "DE")))
+        assertTrue(gate.allow(VpnState()))             // ya hubo resultado: pasa todo
+        gate.begin()
+        assertFalse(gate.allow(VpnState()))
+        now += PushGate.MAX_WAIT_MS + 1
+        assertTrue(gate.allow(VpnState()))             // caducó: no se queda mudo para siempre
+        gate.begin(); gate.end()
+        assertTrue(gate.allow(VpnState()))
     }
 }

@@ -34,7 +34,7 @@ class Bridge(
     interface Actions {
         fun openExternal(url: String)
         fun saveFile(name: String, mime: String, text: String)
-        fun backResult(handled: Boolean)
+        fun backResult(id: Long, handled: Boolean)
     }
 
     private companion object {
@@ -44,6 +44,7 @@ class Bridge(
     private var reply: JavaScriptReplyProxy? = null
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "orbita-bridge").apply { isDaemon = true } }
     private val seq = AtomicLong()
+    private val gate = PushGate()
     @Volatile private var tags: Map<String, String> = emptyMap()
 
     override fun onPostMessage(
@@ -64,6 +65,7 @@ class Bridge(
             is BridgeMsg.Connect -> connect(m)
             BridgeMsg.Disconnect -> {
                 seq.incrementAndGet()                      // anula una preparación de config en curso
+                gate.end()
                 VpnController.stop(activity)
             }
             BridgeMsg.Status -> push(VpnController.refresh(activity))
@@ -71,12 +73,14 @@ class Bridge(
             is BridgeMsg.Explore -> Logs.debug(TAG) { "explore: ${m.links.size} enlaces (sin efecto aún)" }
             is BridgeMsg.OpenExternal -> actions.openExternal(m.url)
             is BridgeMsg.Download -> actions.saveFile(m.name, m.mime, m.text)
-            is BridgeMsg.BackResult -> actions.backResult(m.handled)
+            is BridgeMsg.BackResult -> actions.backResult(m.id, m.handled)
         }
     }
 
     private fun connect(m: BridgeMsg.Connect) {
         val mine = seq.incrementAndGet()
+        gate.begin()
+        VpnController.clearError()
         // Preparar la config valida cada enlace con libbox: lento con 30-60, fuera del hilo principal.
         worker.execute {
             val outcome = try {
@@ -94,8 +98,10 @@ class Bridge(
                 outcome.fold(
                     { config ->
                         tags = BridgeProtocol.tagsOf(config)
-                        consent.connect(config, ConnMeta(m.cc, m.name.ifBlank { m.cc }))
-                        push(VpnController.state.value)
+                        // true = el aviso de permiso del sistema está abierto: el resultado llegará por onActivityResult.
+                        // Empujar el estado ahora (aún «Sin proteger») haría cancelar a la página el intento que acaba de pedir.
+                        val waiting = consent.connect(config, ConnMeta(m.cc, m.name.ifBlank { m.cc }))
+                        if (!waiting) push(VpnController.state.value)
                     },
                     { e ->
                         VpnController.reportError(
@@ -113,6 +119,7 @@ class Bridge(
     /** Estado real de la VPN hacia la página (desde el hilo principal). */
     fun push(state: VpnState) {
         val r = reply ?: return
+        if (!gate.allow(state)) return
         var t = tags
         if (t.isEmpty() && state.phase != Phase.Idle) {
             // Servicio que sobrevivió a la actividad: las etiquetas salen de la última conexión guardada.

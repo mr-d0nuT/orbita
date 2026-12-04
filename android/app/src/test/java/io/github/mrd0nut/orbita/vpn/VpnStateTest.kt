@@ -235,4 +235,19 @@ class VpnStateTest {
         assertNull(SavedConn.decode("no es json"))
         assertNull(SavedConn.decode("{\"config\":\"\"}"))
     }
+
+    @Test fun clearErrorForgetsTheOldErrorSoAnIdenticalFailureIsANewEvent() {
+        val denied = run(VpnEvent.PermissionDenied)
+        assertEquals(Messages.PERMISSION_DENIED, denied.state.error)
+        val cleared = run(VpnEvent.ClearError, from = denied)
+        assertNull(cleared.state.error)
+        assertEquals(Phase.Idle, cleared.state.phase)
+        assertEquals(denied.seq, cleared.seq)
+        val again = run(VpnEvent.PermissionDenied, from = cleared)
+        assertEquals(Messages.PERMISSION_DENIED, again.state.error)
+        assertTrue(again.state != cleared.state)
+        assertSame(cleared, run(VpnEvent.ClearError, from = cleared))
+        val up = connected()
+        assertSame(up, run(VpnEvent.ClearError, from = up))
+    }
 }

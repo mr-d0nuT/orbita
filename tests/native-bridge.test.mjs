@@ -197,13 +197,26 @@ test('page re-requests status on focus/visibility while a native connect is pend
   assert.match(src, /if \(S\.native && S\.pending\) nativeStatus\(\)/);
   assert.match(src, /nativeUp\.then\(\(\) => \{\s*send\(\{ type: 'init' \}\)/);
   assert.match(src, /nativeUp\.then\(\(\) => verify\(false\)\)/);
-  assert.match(src, /nativeBackResult\(open\)/);
+  assert.match(src, /nativeBackResult\(open, m\.id\)/);
 });
 
 test('back message from native is normalized and the answer is posted', () => {
-  assert.deepEqual(normalizeIncoming('{"t":"back"}'), { t: 'back' });
+  assert.deepEqual(normalizeIncoming('{"t":"back","id":7}'), { t: 'back', id: 7 });
   const { b, sent } = fakeBridge();
   const n = createNative(() => b);
-  n.nativeBackResult(true); n.nativeBackResult('yes');
-  assert.deepEqual(sent, [{ t: 'backResult', handled: true }, { t: 'backResult', handled: false }]);
+  n.nativeBackResult(true, 7); n.nativeBackResult('yes', 8);
+  assert.deepEqual(sent, [{ t: 'backResult', id: 7, handled: true }, { t: 'backResult', id: 8, handled: false }]);
+});
+
+test('deny -> connect again -> deny: each attempt posts a connect and each denial reaches the page', () => {
+  const { b, sent } = fakeBridge();
+  const n = createNative(() => b);
+  const got = [];
+  n.onNative((m) => got.push([m.phase, m.error]));
+  const best = [{ raw: raw(1) }];
+  const denied = { t: 'state', phase: 'idle', error: 'Has cancelado el permiso de VPN.' };
+  assert.equal(n.nativeConnect({ cc: 'DE', best }), true); b.deliver(denied);
+  assert.equal(n.nativeConnect({ cc: 'DE', best }), true); b.deliver(denied);
+  assert.equal(sent.filter((m) => m.t === 'connect').length, 2);
+  assert.deepEqual(got, [['idle', denied.error], ['idle', denied.error]]);
 });

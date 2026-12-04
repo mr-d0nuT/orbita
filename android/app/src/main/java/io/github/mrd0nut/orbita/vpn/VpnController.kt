@@ -81,6 +81,11 @@ object VpnController {
         OrbitaVpnService.current?.requestStop()
     }
 
+    /** La interfaz empieza un intento nuevo: se olvida el error anterior. */
+    fun clearError() {
+        dispatch(VpnEvent.ClearError)
+    }
+
     /** El usuario pulsó «Cancelar» en el aviso de permiso de VPN del sistema. */
     fun consentDenied() {
         dispatch(VpnEvent.PermissionDenied)

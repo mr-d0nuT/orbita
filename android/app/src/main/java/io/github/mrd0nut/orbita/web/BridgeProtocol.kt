@@ -18,7 +18,7 @@ sealed interface BridgeMsg {
     data class OpenExternal(val url: String) : BridgeMsg
     data class Download(val name: String, val mime: String, val text: String) : BridgeMsg
     /** Respuesta a {t:'back'}: la página cerró algo (true) o no tenía nada abierto. */
-    data class BackResult(val handled: Boolean) : BridgeMsg
+    data class BackResult(val id: Long, val handled: Boolean) : BridgeMsg
 }
 
 object BridgeProtocol {
@@ -37,7 +37,7 @@ object BridgeProtocol {
     private val FILE_NAME = Regex("^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$")
     private val MIME = Regex("^[A-Za-z0-9][A-Za-z0-9.+-]{0,60}/[A-Za-z0-9][A-Za-z0-9.+-]{0,60}$")
 
-    const val BACK_MESSAGE = """{"t":"back"}"""
+    fun backMessage(id: Long): String = """{"t":"back","id":$id}"""
 
     /** Solo la propia página de la app, por https, en el host exacto y sin puerto raro. */
     fun isTrustedOrigin(scheme: String?, host: String?, port: Int): Boolean =
@@ -55,7 +55,7 @@ object BridgeProtocol {
         return when (o.optString("t", "")) {
             "disconnect" -> BridgeMsg.Disconnect
             "status" -> BridgeMsg.Status
-            "backResult" -> BridgeMsg.BackResult(o.optBoolean("handled", false))
+            "backResult" -> BridgeMsg.BackResult(o.optLong("id", -1), o.optBoolean("handled", false))
             "connect" -> {
                 val cc = ccOf(o.opt("cc")) ?: return null
                 val links = linksOf(o.opt("links")) ?: return null
@@ -148,4 +148,29 @@ object BridgeProtocol {
     // Textos en español de los fallos que nacen en el puente (antes de llegar a la VPN).
     const val NO_VALID_SERVERS = "Ninguno de esos servidores sirve en Android. Prueba otro país o vuelve a intentarlo en un rato."
     const val BUSY_CONFIG = "No se pudo preparar la conexión. Prueba otra vez."
+}
+
+/**
+ * Qué estados se cuentan a la página mientras ella espera una conexión que acaba de pedir.
+ * Al empezar el intento se borra el error anterior (emite «Sin proteger» sin error): eso NO es el resultado
+ * del intento y la página lo tomaría por un fallo (cancelaría «Conectando…»). Se retiene hasta que llegue
+ * un resultado de verdad: conectando, conectado, error, o «sin proteger» con motivo (permiso denegado).
+ */
+class PushGate(private val clock: () -> Long = { System.currentTimeMillis() }) {
+    private var since = 0L
+
+    @Synchronized fun begin() { since = clock() }
+    @Synchronized fun end() { since = 0L }
+
+    @Synchronized fun allow(s: VpnState): Boolean {
+        if (since == 0L) return true
+        if (clock() - since > MAX_WAIT_MS) { since = 0L; return true }   // por si el resultado se perdiera
+        val result = s.phase != Phase.Idle || s.error != null
+        if (result) since = 0L
+        return result
+    }
+
+    companion object {
+        const val MAX_WAIT_MS = 90_000L
+    }
 }

@@ -189,6 +189,8 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
                         finish(url)
                     }
                 }
+                // Si nunca llega una URL real, la ventana temporal se destruye sola.
+                tmp.postDelayed({ if (!done) { done = true; tmp.stopLoading(); tmp.destroy() } }, 5000)
                 (resultMsg.obj as WebView.WebViewTransport).webView = tmp
                 resultMsg.sendToTarget()
                 return true
@@ -207,6 +209,8 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
     fun onPause() { webView?.onPause() }
 
     fun destroy() {
+        backHandler.removeCallbacksAndMessages(null)
+        backFallback = null
         scope.cancel()
         bridgeImpl.close()
         webView?.let { root.removeView(it); it.destroy() }
@@ -219,18 +223,21 @@ class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Act
     fun pushState() { bridgeImpl.push(VpnController.state.value) }
 
     private var backFallback: (() -> Unit)? = null
+    private var backId = 0L
     private val backHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** Atrás: la página cierra primero lo que tenga abierto (hoja, aviso); si no, [fallback] (comportamiento normal). */
     fun onBack(fallback: () -> Unit) {
-        backFallback?.let { backHandler.removeCallbacksAndMessages(null) }
-        if (webView == null || !bridgeImpl.postRaw(BridgeProtocol.BACK_MESSAGE)) { fallback(); return }
+        backHandler.removeCallbacksAndMessages(null)
+        val id = ++backId                                  // una respuesta tardía de una petición anterior no vale
+        if (webView == null || !bridgeImpl.postRaw(BridgeProtocol.backMessage(id))) { backFallback = null; fallback(); return }
         backFallback = fallback
-        backHandler.postDelayed({ backFallback?.let { f -> backFallback = null; f() } }, BACK_TIMEOUT_MS)
+        backHandler.postDelayed({ if (backId == id) backFallback?.let { f -> backFallback = null; f() } }, BACK_TIMEOUT_MS)
     }
 
-    override fun backResult(handled: Boolean) {
+    override fun backResult(id: Long, handled: Boolean) {
         activity.runOnUiThread {
+            if (id != backId) return@runOnUiThread
             val f = backFallback ?: return@runOnUiThread
             backFallback = null
             backHandler.removeCallbacksAndMessages(null)
