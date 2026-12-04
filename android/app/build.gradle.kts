@@ -9,16 +9,17 @@ plugins {
 // Solo lo que la página carga de verdad; una tarea con entradas y salida declaradas, enganchada a los assets de cada variante.
 abstract class CopyWebAssets : DefaultTask() {
     @get:Internal abstract val webRoot: DirectoryProperty
-    @get:Input abstract val includes: ListProperty<String>
+    @get:Input abstract val patterns: ListProperty<String>
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
     @get:OutputDirectory abstract val out: DirectoryProperty
     @get:Inject abstract val fs: FileSystemOperations
 
     @TaskAction
     fun copy() {
+        val wanted = patterns.get()
         fs.sync {
             from(webRoot) {
-                include(includes.get())
+                include(wanted)
                 exclude("**/.*")
             }
             into(out.dir("www"))
@@ -30,7 +31,7 @@ val webIncludes = listOf("index.html", "fuentes.json", "css/**", "js/**", "vendo
 val webRootDir = rootProject.projectDir.parentFile
 val copyWebAssets = tasks.register<CopyWebAssets>("copyWebAssets") {
     webRoot.set(webRootDir)
-    includes.set(webIncludes)
+    patterns.set(webIncludes)
     sources.from(fileTree(webRootDir) {
         include(webIncludes)
         exclude("**/.*")
