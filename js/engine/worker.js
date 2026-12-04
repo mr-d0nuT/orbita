@@ -10,7 +10,7 @@ import { normalizeCC } from '../shared/geo.js';
 import { scoreServer, summarizeCountry, pickAuto, opinionUsable, W } from '../shared/score.js';
 import { detectCensorship } from '../shared/censor.js';
 import { loadSources } from './sources.js';
-import { probeMany, BLOCKED_PORTS } from './probe.js';
+import { probeMany, findLocalRejections, BLOCKED_PORTS } from './probe.js';
 import { minPlausibleMs } from '../shared/latency.js';
 import { openMemory, createMemoryStore } from './memory.js';
 
@@ -32,6 +32,8 @@ const keyOf = (s) => `${s.proto}|${s.host.toLowerCase()}|${s.port}|${s.cred}`;
 const lastT = (v) => v.local.probes.reduce((m, p) => Math.max(m, Number(p.t) || 0), 0);
 const probable = (v) => (v.tls === 'tls' || v.tls === 'reality') && !BLOCKED_PORTS.has(v.port);
 const saveData = () => Boolean(globalThis.navigator?.connection?.saveData);
+// Ahorro de datos o móvil: solo sondeos rápidos y nada de bajar todas las listas.
+const lowData = () => saveData() || globalThis.navigator?.connection?.type === 'cellular';
 
 function mergeResult(prev, r) {
   const { data, ...flat } = r;
@@ -89,6 +91,9 @@ export function createEngine({
   let lastError = null;
   const inflight = new Map();
   let timer = null;
+  let queuedFull = null;                // un único ciclo completo en cola: los «probe» repetidos se funden
+  const suspectPorts = new Map();       // puerto -> {lo, hi}: tiempos con los que varios países «respondían» igual: rechazo local
+  const realPorts = new Set();          // puertos donde se vio una respuesta real
 
   let chain = Promise.resolve();
   const enqueue = (fn) => {
@@ -281,11 +286,14 @@ export function createEngine({
   }
 
   // ---------- sondeo ----------
-  const stalest = (a, b) => lastT(a) - lastT(b) || (b.opinion?.ok ? 1 : 0) - (a.opinion?.ok ? 1 : 0);
+  // Primero lo no sospechoso, luego lo menos sondeado; a igualdad, puertos donde ya se vio una respuesta real.
+  const rankProbe = (a, b) => (suspectPorts.has(a.port) - suspectPorts.has(b.port)) || (lastT(a) - lastT(b))
+    || (realPorts.has(b.port) - realPorts.has(a.port)) || ((b.opinion?.ok ? 1 : 0) - (a.opinion?.ok ? 1 : 0));
 
-  function probeQueue(quick) {
+  // since: solo lo que no se ha sondeado desde ese instante (segunda pasada tras bajar más listas).
+  function probeQueue(quick, since = null) {
     const { groups, countries, eff } = derive();
-    const pick = (cc, n) => (groups.get(cc) ?? []).filter(probable).sort(stalest).slice(0, n);
+    const pick = (cc, n) => (groups.get(cc) ?? []).filter((v) => probable(v) && (since == null || lastT(v) < since)).sort(rankProbe).slice(0, n);
     const queue = pick(eff, quick ? PROBE_QUICK : PROBE_FULL.eff);
     if (quick) return queue;
     for (const c of countries) {
@@ -295,23 +303,43 @@ export function createEngine({
     return queue;
   }
 
-  async function probeCycle({ quick = false } = {}) {
-    const queue = probeQueue(quick);
+  async function probeCycle({ quick = false, since = null } = {}) {
+    const queue = probeQueue(quick, since);
     if (!queue.length) return;
     phase = fresh ? 'probing' : 'cache';
     emit();
-    const writes = [];
-    await probeMany(queue, { concurrency: 8, fetchFn, now, timeoutMs: probeTimeoutMs, stop: () => interrupt, floorMs: (s) => minPlausibleMs({ userLoc, userCC }, s.cc) }, (s, r) => {
-      if (r.status === 'skip') return;
-      probeWindow.push(r.status === 'timeout' || r.status === 'blocked');   // un reinicio ultrarrápido también cuenta como señal de censura
-      if (probeWindow.length > PROBE_WINDOW) probeWindow.shift();
-      const rec = { t: now(), ms: r.status === 'ok' ? r.ms : null };
-      s.local.probes.push(rec);
-      if (s.local.probes.length > KEEP) s.local.probes.splice(0, s.local.probes.length - KEEP);
-      writes.push(memory.addProbe(s.fp, rec).catch(() => {}));
-      emit(false);
-    });
-    await Promise.all(writes);
+    if (!quick && since == null) suspectPorts.clear();   // un ciclo completo vuelve a juzgar cada puerto
+    const pending = [];                          // se guardan al final, ya corregidos por la detección de grupos
+    const samples = [];
+    const rejected = new Set();
+    try {
+      await probeMany(queue, { concurrency: 8, fetchFn, now, timeoutMs: probeTimeoutMs, stop: () => interrupt, floorMs: (s) => minPlausibleMs({ userLoc, userCC }, s.cc) }, (s, r) => {
+        if (r.status === 'skip') return;
+        probeWindow.push(r.status === 'timeout' || r.status === 'blocked');   // un reinicio ultrarrápido también cuenta como señal de censura
+        if (probeWindow.length > PROBE_WINDOW) probeWindow.shift();
+        const rec = { t: now(), ms: r.status === 'ok' ? r.ms : null };
+        s.local.probes.push(rec);
+        if (s.local.probes.length > KEEP) s.local.probes.splice(0, s.local.probes.length - KEEP);
+        pending.push({ fp: s.fp, rec });
+        const sus = r.status === 'ok' ? suspectPorts.get(s.port) : null;
+        if (sus && r.ms >= sus.lo && r.ms <= sus.hi) {         // ya se juzgó este puerto: mismo tiempo = mismo reinicio
+          rec.ms = null; probeWindow.push(true);
+        } else if (r.status === 'ok') {
+          samples.push({ port: s.port, cc: s.cc, ms: r.ms, rec });
+          // muchos «ok» de países distintos con el mismo tiempo en un puerto raro = el mismo rechazo local
+          for (const x of findLocalRejections(samples)) {
+            if (rejected.has(x)) continue;
+            rejected.add(x); x.rec.ms = null; probeWindow.push(true);
+            const cur = suspectPorts.get(x.port);
+            suspectPorts.set(x.port, { lo: Math.min(cur?.lo ?? Infinity, x.ms - 2), hi: Math.max(cur?.hi ?? -Infinity, x.ms + 2) });
+          }
+        }
+        emit(false);
+      });
+    } finally {
+      for (const x of samples) if (!rejected.has(x)) realPorts.add(x.port);
+      await Promise.all(pending.map((p) => memory.addProbe(p.fp, p.rec).catch(() => {})));
+    }
     lastProbeAt = now();
   }
 
@@ -321,9 +349,17 @@ export function createEngine({
   }
 
   // Sondear primero el país efectivo, luego bajar el resto y sondear lo nuevo poco a poco.
+  // Escondida o con datos limitados: solo el sondeo rápido, sin bajar el resto de listas.
+  // Visible: una pasada, bajar lo que falta y sondear solo lo nuevo (no una segunda tanda de 600).
   async function work() {
-    await probeCycle();
-    if (!interrupt) { await backgroundLoad(); await probeCycle(); }
+    const light = hidden || lowData();
+    const since = now();
+    await probeCycle({ quick: light });
+    if (!interrupt && !light) {
+      const before = servers.size;
+      await backgroundLoad();
+      if (servers.size > before) await probeCycle({ since });
+    }
     wantsFull = interrupt;
   }
 
@@ -351,10 +387,15 @@ export function createEngine({
     await probeCycle({ quick: true });
   }
 
+  function requestFull() {
+    if (!queuedFull) queuedFull = enqueue(() => { queuedFull = null; return job(fullCycle); });
+    return queuedFull;
+  }
+
   function arm(ms = hidden ? EVERY_HIDDEN : EVERY_VISIBLE) {
     if (!timers) return;
     if (timer !== null) timers.clear(timer);
-    timer = timers.set(() => { timer = null; enqueue(() => job(fullCycle)); }, ms);
+    timer = timers.set(() => { timer = null; requestFull(); }, ms);
   }
 
   async function init() {
@@ -387,7 +428,7 @@ export function createEngine({
   function handle(msg) {
     switch (msg?.type) {
       case 'init': return enqueue(() => job(init));
-      case 'probe': return inited ? enqueue(() => job(fullCycle)) : Promise.resolve();
+      case 'probe': return inited ? requestFull() : Promise.resolve();
       case 'select': {
         const cc = msg.cc === 'AUTO' ? 'AUTO' : normalizeCC(String(msg.cc ?? ''));
         if (!cc) return Promise.resolve();

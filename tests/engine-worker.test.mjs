@@ -263,3 +263,50 @@ test('probes faster than the physics floor are blocked: not responding, no bestM
     assert.ok(c.bestMs === null || c.bestMs >= 100, `far ${cc} bestMs ${c.bestMs} is above the floor`);
   }
 });
+
+// I2: a network that resets a port instantly makes servers of many countries «answer» in the same few ms.
+test('same-time answers from several countries on one port are treated as a local reset, not as live servers', async () => {
+  const cc4 = { Germany: 'DE', France: 'FR', Netherlands: 'NL', Italy: 'IT' };
+  const mk = (n, host) => `vless://00000000-0000-4000-8000-${String(n).padStart(12, '0')}@${host}:8443?security=tls&type=tcp#n${n}`;
+  const web = { 'https://r0/Countries/index.json': JSON.stringify({ countries: Object.keys(cc4).map((c) => ({ file: `${c}.txt` })) }) };
+  let n = 100;
+  for (const [name, cc] of Object.entries(cc4)) web[`https://r0/Countries/${name}.txt`] = [0, 1].map((i) => mk(++n, `${cc.toLowerCase()}${i}.example`)).join('\n');
+  const c = { sources: [{ id: 'radikal', kind: 'v2ray-by-country', mirrors: ['https://r0'], index: 'Countries/index.json', pattern: 'Countries/{name}.txt' }] };
+  // las 8 sondas arrancan a la vez y todas «contestan» exactamente 6 ms después: el mismo reinicio local
+  let clock = T0;
+  const fetchFn = async (url) => {
+    if (url in web) return res(web[url]);
+    if (/^https:\/\/[a-z0-9.]+:\d+\/$/.test(url)) { const s = clock; await Promise.resolve(); clock = s + 6; return { type: 'opaque' }; }
+    return res('', 404);
+  };
+  const engine = createEngine({ cfg: c, fetchFn, memory: createMemoryStore(), now: () => clock, post: () => {}, probeTimeoutMs: 20 });
+  await engine.handle({ type: 'init' });
+  const s = engine.getState();
+  assert.equal(s.brain.probed, 8);
+  assert.equal(s.countries.reduce((a, x) => a + x.responding, 0), 0, 'nothing responds: it was the same reset every time');
+  assert.equal(s.brain.responding, 0);
+  assert.ok(s.best.every((b) => b.local.probes.every((p) => p.ms === null)), 'the stored measurements are no-response, not 6 ms');
+});
+
+// I7
+test('repeated «probe» messages are coalesced into one queued cycle', async () => {
+  const web = await makeWeb();
+  const { engine, requests } = setup(web);
+  await engine.handle({ type: 'init' });
+  const opinionFetches = () => requests.filter((u) => u === 'https://o0/opinion.json').length;
+  const before = opinionFetches();
+  await Promise.all([engine.handle({ type: 'probe' }), engine.handle({ type: 'probe' }), engine.handle({ type: 'probe' }), engine.handle({ type: 'probe' })]);
+  assert.equal(opinionFetches() - before, 1, 'four messages, one cycle');
+  await engine.handle({ type: 'probe' });
+  assert.equal(opinionFetches() - before, 2);
+});
+
+test('hidden page: the first cycle probes only the quick batch and downloads no extra lists', async () => {
+  const web = await makeWeb();
+  const { engine, requests } = setup(web);
+  await engine.handle({ type: 'visibility', hidden: true });
+  await engine.handle({ type: 'init' });
+  assert.ok(!requests.includes('https://b0/All.txt'), 'the mixed list waits until the page is visible');
+  const probes = requests.filter((u) => /^https:\/\/[a-z0-9.]+:\d+\/$/.test(u));
+  assert.ok(probes.length > 0 && probes.length <= 30, `${probes.length} probes`);
+});
