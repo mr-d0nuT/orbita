@@ -1,0 +1,318 @@
+package io.github.mrd0nut.orbita.web
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
+import android.os.Message
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import io.github.mrd0nut.orbita.BuildConfig
+import io.github.mrd0nut.orbita.vpn.Logs
+import io.github.mrd0nut.orbita.vpn.VpnConsent
+import io.github.mrd0nut.orbita.vpn.VpnController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * La interfaz de Órbita (la web del repo, copiada al APK en `assets/www/`) dentro de un WebView:
+ * se sirve por https desde `appassets.androidplatform.net`, sin red y sin service worker; solo lo
+ * propio se queda dentro, y el único puente hacia el nativo es [Bridge].
+ */
+class WebShell(private val activity: Activity, consent: VpnConsent) : Bridge.Actions {
+    companion object {
+        private const val TAG = "OrbitaWeb"
+        const val REQUEST_SAVE = 0x0b19
+        private const val GOOGLE_WEBVIEW_PKG = "com.google.android.webview"
+    }
+
+    val root = FrameLayout(activity)
+    private var webView: WebView? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val bridgeImpl = Bridge(activity, consent, this)
+    private var pendingSave: Triple<String, String, String>? = null
+
+    init {
+        WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        applyTheme()
+    }
+
+    /** Fondo y color de iconos de la barra de estado según claro/oscuro (como la página). */
+    fun applyTheme() {
+        val dark = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        root.setBackgroundColor(if (dark) Color.parseColor("#0D0F13") else Color.parseColor("#F3F1EC"))
+        val c = WindowInsetsControllerCompat(activity.window, root)
+        c.isAppearanceLightStatusBars = !dark
+        c.isAppearanceLightNavigationBars = !dark
+    }
+
+    // ---- arranque ----
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun start() {
+        val version = try {
+            WebViewCompat.getCurrentWebViewPackage(activity)?.versionName
+        } catch (e: Exception) {
+            null
+        }
+        if (!WebViewVersion.supported(version)) {
+            showUpdateNeeded()
+            return
+        }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            // Sin puente seguro no hay VPN desde la interfaz: mismo aviso (actualizar WebView).
+            showUpdateNeeded()
+            return
+        }
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        val wv = WebView(activity)
+        webView = wv
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true                       // localStorage + IndexedDB (memoria del motor)
+            allowFileAccess = false
+            allowContentAccess = false
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            setSupportMultipleWindows(true)                // para atrapar window.open / target=_blank
+            javaScriptCanOpenWindowsAutomatically = false
+            setGeolocationEnabled(false)
+            mediaPlaybackRequiresUserGesture = true
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        wv.setBackgroundColor(Color.TRANSPARENT)
+
+        val loader = WebViewAssetLoader.Builder()
+            // /www/… -> assets/www/… (el nombre de la ruta incluye «www/»)
+            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(activity))
+            .build()
+
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val url = request.url
+                // webkit 1.18: las URIs opacas (about:blank, data:, blob:) dan NullPointerException en el loader.
+                if (!UrlPolicy.isAppAsset(url.toString())) return null
+                return try {
+                    loader.shouldInterceptRequest(url)
+                } catch (e: Exception) {
+                    Logs.fail(TAG, "assets", e)
+                    null
+                }
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                route(request.url.toString())
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                bridgeImpl.pageReloaded()
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // El proceso del WebView murió (memoria): se recrea la actividad; el estado real de la VPN se vuelve a leer.
+                Logs.fail(TAG, "render process gone")
+                activity.runOnUiThread { activity.recreate() }
+                return true
+            }
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                if (!isUserGesture) return false
+                // Ventana temporal sin interfaz: solo sirve para leer la URL y mandarla al sistema.
+                val tmp = WebView(activity)
+                var done = false
+                fun finish(url: String?) {
+                    if (done) return
+                    done = true
+                    if (url != null) route(url)
+                    tmp.post { tmp.stopLoading(); tmp.destroy() }
+                }
+                tmp.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                        finish(request.url.toString()); return true
+                    }
+                    override fun onPageStarted(v: WebView, url: String?, favicon: android.graphics.Bitmap?) = finish(url)
+                }
+                (resultMsg.obj as WebView.WebViewTransport).webView = tmp
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+
+        WebViewCompat.addWebMessageListener(wv, BridgeProtocol.LISTENER_NAME, setOf(BridgeProtocol.ORIGIN), bridgeImpl)
+        root.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        // El estado real de la VPN va a la página cada vez que cambia (también si lo cambia el tile).
+        scope.launch { VpnController.state.collect { bridgeImpl.push(it) } }
+        wv.loadUrl(BridgeProtocol.PAGE_URL)
+    }
+
+    fun onResume() { webView?.onResume() }
+    fun onPause() { webView?.onPause() }
+
+    fun destroy() {
+        scope.cancel()
+        bridgeImpl.close()
+        webView?.let { root.removeView(it); it.destroy() }
+        webView = null
+    }
+
+    // ---- navegación ----
+
+    /** true = ya está tratado (no cargar en el WebView). */
+    private fun route(url: String): Boolean {
+        when (UrlPolicy.route(url)) {
+            UrlPolicy.Route.InApp -> return false
+            UrlPolicy.Route.Block -> Logs.debug(TAG) { "bloqueado: esquema no permitido" }
+            UrlPolicy.Route.IntentUri -> launchIntentUri(url)
+            UrlPolicy.Route.External -> view(url)
+        }
+        return true
+    }
+
+    override fun openExternal(url: String) {
+        activity.runOnUiThread {
+            when (UrlPolicy.route(url)) {
+                UrlPolicy.Route.IntentUri -> launchIntentUri(url)
+                UrlPolicy.Route.External -> view(url)
+                else -> Unit
+            }
+        }
+    }
+
+    private fun view(url: String) {
+        try {
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+            activity.startActivity(i)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(activity, "No hay ninguna app que abra este enlace.", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Logs.fail(TAG, "abrir enlace", e)
+        }
+    }
+
+    /** `intent:` de la página: sin componente ni selector explícitos, sin permisos de URI, solo navegable. */
+    private fun launchIntentUri(url: String) {
+        val i = try {
+            Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+        } catch (e: Exception) {
+            return
+        }
+        i.component = null
+        i.selector = null
+        i.flags = 0
+        i.addCategory(Intent.CATEGORY_BROWSABLE)
+        if (UrlPolicy.intentDataBlocked(i.data?.scheme)) return
+        try {
+            activity.startActivity(i)
+        } catch (e: ActivityNotFoundException) {
+            val fallback = i.getStringExtra("browser_fallback_url")
+            if (UrlPolicy.fallbackAllowed(fallback)) view(fallback!!)
+            else Toast.makeText(activity, "No hay ninguna app que abra este enlace.", Toast.LENGTH_LONG).show()
+        } catch (e: SecurityException) {
+            Logs.fail(TAG, "intent", e)
+        }
+    }
+
+    // ---- descargas (Storage Access Framework) ----
+
+    override fun saveFile(name: String, mime: String, text: String) {
+        activity.runOnUiThread {
+            pendingSave = Triple(name, mime, text)
+            try {
+                val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(mime)
+                    .putExtra(Intent.EXTRA_TITLE, name)
+                @Suppress("DEPRECATION")
+                activity.startActivityForResult(i, REQUEST_SAVE)
+            } catch (e: Exception) {
+                pendingSave = null
+                Toast.makeText(activity, "No se pudo abrir el selector de archivos.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** Desde `onActivityResult`: true si era el guardado. */
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != REQUEST_SAVE) return false
+        val file = pendingSave
+        pendingSave = null
+        val uri = data?.data
+        if (resultCode == Activity.RESULT_OK && file != null && uri != null) {
+            Thread {
+                val ok = try {
+                    activity.contentResolver.openOutputStream(uri, "wt")?.use { it.write(file.third.toByteArray(Charsets.UTF_8)) } != null
+                } catch (e: Exception) {
+                    Logs.fail(TAG, "guardar archivo", e)
+                    false
+                }
+                activity.runOnUiThread {
+                    Toast.makeText(activity, if (ok) "Guardado: ${file.first}" else "No se pudo guardar el archivo.", Toast.LENGTH_LONG).show()
+                }
+            }.start()
+        }
+        return true
+    }
+
+    // ---- WebView demasiado viejo ----
+
+    private fun showUpdateNeeded() {
+        val col = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(64, 64, 64, 64)
+        }
+        val dark = (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        col.addView(TextView(activity).apply {
+            text = WebViewVersion.UPDATE_MESSAGE
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setTextColor(if (dark) Color.WHITE else Color.BLACK)
+        })
+        col.addView(Button(activity).apply {
+            text = "Abrir Google Play"
+            setOnClickListener {
+                try {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$GOOGLE_WEBVIEW_PKG")))
+                } catch (e: Exception) {
+                    view("https://play.google.com/store/apps/details?id=$GOOGLE_WEBVIEW_PKG")
+                }
+            }
+        })
+        root.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+}

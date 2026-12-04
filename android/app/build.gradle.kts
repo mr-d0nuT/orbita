@@ -1,6 +1,41 @@
+import javax.inject.Inject
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+// La interfaz es la web del repo: se copia tal cual a assets/www/ del APK (sin sw.js, design/, docs/, robot/, tests/).
+// Solo lo que la página carga de verdad; una tarea con entradas y salida declaradas, enganchada a los assets de cada variante.
+abstract class CopyWebAssets : DefaultTask() {
+    @get:Internal abstract val webRoot: DirectoryProperty
+    @get:Input abstract val includes: ListProperty<String>
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
+    @get:OutputDirectory abstract val out: DirectoryProperty
+    @get:Inject abstract val fs: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        fs.sync {
+            from(webRoot) {
+                include(includes.get())
+                exclude("**/.*")
+            }
+            into(out.dir("www"))
+        }
+    }
+}
+
+val webIncludes = listOf("index.html", "fuentes.json", "css/**", "js/**", "vendor/**", "icons/**")
+val webRootDir = rootProject.projectDir.parentFile
+val copyWebAssets = tasks.register<CopyWebAssets>("copyWebAssets") {
+    webRoot.set(webRootDir)
+    includes.set(webIncludes)
+    sources.from(fileTree(webRootDir) {
+        include(webIncludes)
+        exclude("**/.*")
+    })
+    out.set(layout.buildDirectory.dir("generated/webAssets"))
 }
 
 // Versión: la inyecta CI (ORBITA_VERSION); en local, un valor por defecto.
@@ -88,10 +123,18 @@ android {
     }
 }
 
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(copyWebAssets, CopyWebAssets::out)
+    }
+}
+
 dependencies {
     // El AAR no se commitea: lo deja CI en app/libs/libbox.aar (job libbox).
     implementation(files("libs/libbox.aar"))
     implementation("androidx.core:core-ktx:1.13.1")
+    // WebViewAssetLoader y el puente seguro (addWebMessageListener).
+    implementation("androidx.webkit:webkit:1.14.0")
     // StateFlow del estado de la VPN y el resolvedor local (como SFA).
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 

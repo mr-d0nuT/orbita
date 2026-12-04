@@ -2,12 +2,13 @@ package io.github.mrd0nut.orbita
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
-import android.webkit.WebView
 import io.github.mrd0nut.orbita.vpn.Engine
 import io.github.mrd0nut.orbita.vpn.Logs
 import io.github.mrd0nut.orbita.vpn.VpnConsent
 import io.github.mrd0nut.orbita.vpn.VpnController
+import io.github.mrd0nut.orbita.web.WebShell
 
 class MainActivity : Activity() {
     companion object {
@@ -15,6 +16,7 @@ class MainActivity : Activity() {
     }
 
     private lateinit var consent: VpnConsent
+    private lateinit var shell: WebShell
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,7 +26,9 @@ class MainActivity : Activity() {
             Logs.fail(TAG, "libbox setup failed", e)
         }
         consent = VpnConsent(this)
-        setContentView(WebView(this))
+        shell = WebShell(this, consent)
+        setContentView(shell.root)
+        shell.start()
         // Al recrearse (giro, proceso restaurado) no se repite la orden del intent original.
         if (savedInstanceState == null) handleIntent(intent)
     }
@@ -37,8 +41,24 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        shell.onResume()
         // El estado se lee del servicio en marcha (o «Sin proteger» si no lo hay).
         VpnController.refresh(this)
+    }
+
+    override fun onPause() {
+        shell.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        shell.destroy()
+        super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        shell.applyTheme()
     }
 
     // Actividad exportada: no obedece a ninguna acción de otras apps. Conectar desde fuera de la
@@ -49,6 +69,7 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (consent.onActivityResult(requestCode, resultCode)) return
+        if (shell.onActivityResult(requestCode, resultCode, data)) return
         super.onActivityResult(requestCode, resultCode, data)
     }
 }

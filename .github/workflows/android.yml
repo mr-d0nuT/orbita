@@ -8,6 +8,9 @@ on:
       - 'js/**'
       - 'css/**'
       - 'index.html'
+      - 'fuentes.json'
+      - 'vendor/**'
+      - 'icons/**'
       - 'tests/fixtures/**'
       - '.github/workflows/android.yml'
     tags: ['android-v*']
@@ -232,6 +235,19 @@ jobs:
             fi
           done
           ls -la dist
+
+      # La interfaz web viaja dentro del APK (assets/www/): debe estar completa y sin service worker.
+      - name: Comprobar la web dentro del APK
+        run: |
+          set -euo pipefail
+          for f in dist/*.apk; do
+            list=$(unzip -Z1 "$f")
+            for need in assets/www/index.html assets/www/fuentes.json assets/www/js/app/main.js assets/www/js/app/native.js assets/www/js/engine/worker.js assets/www/css/app.css; do
+              grep -qx "$need" <<<"$list" || { echo "::error::$f no lleva $need"; exit 1; }
+            done
+            if grep -E '^assets/www/(sw\.js|design/|docs/|robot/|tests/)' <<<"$list"; then echo "::error::$f lleva archivos que no deben ir"; exit 1; fi
+            echo "$f: $(grep -c '^assets/www/' <<<"$list") archivos web"
+          done
 
       - name: Quitar keystore temporal
         if: always()
