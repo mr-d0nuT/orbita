@@ -5,7 +5,7 @@
 // así cada cambio de archivos instala una versión nueva sin subir ningún número a mano.
 // Páginas y código (HTML, JS, CSS): primero la red (revalidando), la caché solo si no hay red. Iconos y vendor: caché primero.
 // >>> generado por scripts/sw-hash.mjs (no editar a mano)
-const CACHE = 'orbita-e85934cf70b1';
+const CACHE = 'orbita-d701a62a1e70';
 const SHELL = [
   "./",
   "css/app.css",
@@ -25,6 +25,7 @@ const SHELL = [
   "js/app/handoff.js",
   "js/app/home.js",
   "js/app/main.js",
+  "js/app/native.js",
   "js/app/platform.js",
   "js/app/status.js",
   "js/app/ui/alternatives.js",

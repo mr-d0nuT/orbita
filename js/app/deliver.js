@@ -1,4 +1,5 @@
 // Entrega al cliente: copiar al portapapeles y abrir la otra app. Se llama dentro del gesto del usuario.
+import { isNative, nativeOpenExternal, nativeDownload } from './native.js';
 
 export async function copyText(text) {
   try {
@@ -18,6 +19,7 @@ const ALLOWED = /^(https:|hiddify:|karing:|v2rayng:|openvpn:|intent:)/i;
 export const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//i.test(u) && u.length < 2048 ? u : null);
 export function openLink(href) {
   if (!ALLOWED.test(String(href))) return;
+  if (isNative() && nativeOpenExternal(String(href))) return;   // en la app, el sistema decide qué abre el enlace
   if (/^https?:/i.test(href)) { window.open(href, '_blank', 'noopener'); return; }
   location.href = href;
 }
@@ -37,6 +39,7 @@ export function waitLeft(ms = 1800) {
 // Descarga un texto como archivo (Blob). Devuelve el Blob para poder comprobarlo.
 export function downloadBlob(text, type, filename) {
   const blob = new Blob([text], { type });
+  if (isNative() && nativeDownload({ name: filename, mime: type, text })) return blob;   // la app lo guarda con el selector de archivos
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.style.display = 'none';

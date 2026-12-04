@@ -58,6 +58,8 @@ export function createBrain({ body }) {
   const root = body;
   fill(root,
     h('div', { class: 'stats' }, stat('sKnown', 'conocidos'), stat('sTested', 'probados'), stat('sOk', 'responden', 'okk')),
+    h('div', { class: 'sec-h', id: 'liveH', hidden: true }, h('span', {}, 'En vivo desde la VPN'), h('span', { class: 'r', id: 'liveR' })),
+    h('div', { class: 'log', id: 'liveBox', hidden: true }),
     h('div', { class: 'sec-h' }, h('span', {}, 'Por qué este servidor'), h('span', { class: 'r', id: 'whyR' })),
     h('div', { id: 'why' }),
     h('div', { class: 'sec-h' }, h('span', {}, 'Fuentes'), h('span', { class: 'r', id: 'srcR' })),
@@ -84,6 +86,15 @@ export function createBrain({ body }) {
         h('span', {}, f.text), h('span', {}, `${f.pts >= 0 ? '+' : '−'}${Math.round(Math.abs(f.pts))}`),
         h('span', { class: 'bar' }, h('i', { style: `width:${Math.max(3, Math.min(100, (Math.max(f.pts, 0) / f.max) * 100))}%` })))),
       state.best[1] && state.best[1].cc === eff ? h('p', { class: 'note' }, `El segundo (${state.best[1].host}:${state.best[1].port}) queda a ${Math.max(0, Math.round(s.score - state.best[1].score))} puntos.`) : null));
+  }
+
+  // Latencias medidas por la VPN de la app de Android (solo con puente): rows = [{label, proto, ms, active}]
+  function live(rows) {
+    const on = Array.isArray(rows) && rows.length > 0;
+    $('liveH').hidden = !on; $('liveBox').hidden = !on;
+    if (!on) return;
+    $('liveR').textContent = `${rows.length} ${rows.length === 1 ? 'servidor' : 'servidores'} en el túnel`;
+    fill($('liveBox'), rows.map((r) => h('div', {}, h('span', { class: 't' }, r.active ? 'activo' : ''), h('span', { class: 's' }, `${r.proto ? r.proto + ' · ' : ''}${r.label}`), h('span', { class: 'okr' }, `${Math.round(r.ms)} ms`))));
   }
 
   function sources(state, now) {
@@ -139,7 +150,7 @@ export function createBrain({ body }) {
       last = { state, ctx };
       const now = Date.now(), b = state.brain;
       $('sKnown').textContent = fmtInt(b.known); $('sTested').textContent = fmtInt(b.probed); $('sOk').textContent = fmtInt(b.responding);
-      why(state, ctx.eff, now, ctx); sources(state, now); log(state, ctx); ladder(state, ctx.eff, ctx.triedBatches); fine(state, now, ctx.censorChoice);
+      live(ctx.live); why(state, ctx.eff, now, ctx); sources(state, now); log(state, ctx); ladder(state, ctx.eff, ctx.triedBatches); fine(state, now, ctx.censorChoice);
     },
     setOpen(open) { clearInterval(timer); if (open) timer = setInterval(tick, 1000); },
   };

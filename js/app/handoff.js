@@ -3,6 +3,7 @@
 import { renameLink } from '../shared/links.js';
 import { countryName, flag } from '../shared/geo.js';
 import { plausibleMs } from '../shared/latency.js';
+import { pickLinks } from './native.js';
 
 const PLAY = (id) => `https://play.google.com/store/apps/details?id=${id}`;
 
@@ -50,6 +51,15 @@ export function handoffPlan({ os, standalone, action, cc, subUrl, ovpnUrl, best,
   const cl = CLIENTS[client];
   const install = cl.install(os) ? { name: cl.name, href: cl.install(os) } : null;
   const iosPwa = os === 'ios' && standalone;
+  // App de Android: la propia Órbita crea la VPN con los mejores enlaces (sin portapapeles ni otra app).
+  if (action === 'native') {
+    return {
+      steps: ['Órbita crea la VPN en tu móvil con los mejores servidores', 'La primera vez, acepta el aviso de Android', 'Se conecta sola: no hace falta otra app'],
+      primary: { kind: 'native', cc, name: country, links: pickLinks(best) },
+      fallback: null,
+      install: null,
+    };
+  }
   // Universal: copiar los enlaces y pegarlos en cualquier app compatible (también valen la suscripción o el texto).
   if (action === 'copy-links' || (action === 'vpn' && client === 'copy')) {
     const text = clipboardText(best, { cc, floor });

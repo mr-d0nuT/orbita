@@ -7,6 +7,7 @@ import { detectPlatform } from './platform.js';
 import { handoffPlan, CLIENTS, isClient, clientsFor } from './handoff.js';
 import { safeUrl, waitLeft, openLink } from './deliver.js';
 import { homeUpdate, TRAVEL_GAP_MS } from './home.js';
+import { isNative, onNative, nativeDisconnect, nativeReady } from './native.js';
 import { nextRung, noServersRung, nextBatch } from '../shared/score.js';
 import { countryName, flag, CENTROIDS } from '../shared/geo.js';
 import { fmtMs, plausibleMs } from '../shared/latency.js';
@@ -53,13 +54,15 @@ const S = {
   failed: {},                                  // país -> Set de huellas de lotes que no funcionaron (cada «otro lote» es distinto)
   client: isClient(store.get('orbita.client')) ? store.get('orbita.client') : 'hiddify',
   censorChoice: censorSaved(), video: false,
+  native: isNative(), nat: null, natError: null, sent: null, paused: false,   // app de Android: estado real de la VPN nativa
   flowMsg: null, verifiedAt: null, verifying: false, lastGlobeKey: '',
 };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // suelo físico de latencia; sin casa conocida, el suelo prudente de ubicación desconocida (no el país supuesto por el idioma)
 const lat = () => (S.homeKnown ? { userLoc: CENTROIDS[S.home] || null, userCC: S.home } : { userLoc: null, userCC: null });
 // Cómo se llama la app destino en los textos: con «Copiar enlaces» no hay app concreta.
-const appName = () => (S.client === 'copy' ? 'tu app' : CLIENTS[S.client].name);
+const appName = () => (S.native ? 'Órbita' : S.client === 'copy' ? 'tu app' : CLIENTS[S.client].name);
+const viaText = () => (S.native ? 'con la VPN de Órbita' : S.client === 'copy' ? 'con tus enlaces' : `vía ${CLIENTS[S.client].name}`);
 const failedSet = (cc) => (S.failed[cc] ??= new Set());
 const effCC = () => (S.eng ? (S.eng.selected === 'AUTO' ? S.eng.autoPick : S.eng.selected) : null);
 const clientOk = (id) => clientsFor(platform.os).some((c) => c.id === id);
@@ -134,7 +137,7 @@ sheets.onClose((id) => { if (id === 'sheetCerebro') brain.setOpen(false); });
 function brainArgs() {
   const st = S.eng || { brain: { sources: [], known: 0, probed: 0, responding: 0 }, best: [], countries: [], vpngate: [], tor: {}, censor: false };
   const eff = effCC();
-  return [st, { lat: lat(), eff, triedBatches: S.tried[eff] || 0, censorChoice: S.censorChoice }];
+  return [st, { lat: lat(), eff, triedBatches: S.tried[eff] || 0, censorChoice: S.censorChoice, live: S.native ? liveRows() : null }];
 }
 
 // ---------- globo (después del primer pintado) ----------
@@ -186,9 +189,9 @@ function render() {
     robotUsable, connected: S.on && eff === S.onCC, loading, lat: lat(), home: S.home,
   });
   circuit.render({
-    on: S.on, rightText: S.on ? (S.client === 'copy' ? 'con tus enlaces' : `vía ${CLIENTS[S.client].name}`) : (e?.selected === 'AUTO' || !e ? 'Automático' : 'Elegido por ti'),
+    on: S.on, rightText: S.on ? viaText() : (e?.selected === 'AUTO' || !e ? 'Automático' : 'Elegido por ti'),
     homeFlag: flag(S.home), homeName: countryName(S.home),
-    srvFlag: shown ? flag(shown) : '', srvName: shown ? countryName(shown) : '', proto: best0?.proto || '', msText: shown ? fmtMs(cview?.bestMs, lat(), shown) : '—',
+    srvFlag: shown ? flag(shown) : '', srvName: shown ? countryName(shown) : '', proto: best0?.proto || '', msText: S.on && S.native && activeMs() != null ? `${Math.round(activeMs())} ms` : shown ? fmtMs(cview?.bestMs, lat(), shown) : '—',
   });
   $('#orbFlag').textContent = shown ? flag(shown) : '';
   const orb = $('#orb');
@@ -201,8 +204,9 @@ function render() {
   else if (S.on) {
     parts = [{ t: 'Conectado', c: 'okc' }, { t: ` desde ${flag(shown)} ${countryName(shown)}` }];
     sub = S.pendingOff ? `Apaga la VPN en ${appName()} y vuelve aquí`
-      : `${S.client === 'copy' ? 'Con tus enlaces' : 'Vía ' + CLIENTS[S.client].name}${best0 ? ' · ' + best0.proto : ''} · comprobado ${S.verifiedAt && Date.now() - S.verifiedAt < 90e3 ? 'ahora mismo' : 'hace un rato'}`;
-  } else if (S.engineError) { parts = [{ t: 'El motor no arrancó' }]; sub = 'Recarga la página o prueba en otro navegador.'; }
+      : `${viaText().replace(/^./, (c) => c.toUpperCase())}${best0 ? ' · ' + best0.proto : ''} · comprobado ${S.verifiedAt && Date.now() - S.verifiedAt < 90e3 ? 'ahora mismo' : 'hace un rato'}`;
+  } else if (S.natError) { parts = [{ t: 'Sin proteger' }, { t: ` · sales por ${countryName(S.home)}`, c: 'dim' }]; sub = S.natError; }
+  else if (S.engineError) { parts = [{ t: 'El motor no arrancó' }]; sub = 'Recarga la página o prueba en otro navegador.'; }
   else if (loading) { parts = [{ t: 'Buscando servidores…' }]; sub = e?.brain?.known ? `${e.brain.known} conocidos, probándolos` : 'Descargando las listas'; }
   else if (!eff) { parts = [{ t: 'Sin proteger', c: null }, { t: ` · sales por ${countryName(S.home)}`, c: 'dim' }]; sub = e.phase === 'error' ? 'No se pudo llegar a las fuentes. Se reintentará solo.' : 'Aún no hay un país con servidores vivos.'; }
   else {
@@ -251,7 +255,7 @@ $('#orb').addEventListener('click', async () => {
     return;
   }
   if (!(await notice.askRisk())) return;
-  if (!onboarding.seen()) { onboarding.show(() => handoff()); return; }
+  if (!S.native && !onboarding.seen()) { onboarding.show(() => handoff()); return; }
   handoff();
 });
 
@@ -268,12 +272,21 @@ function showNoServers(eff) {
 async function handoff() {
   const e = S.eng, eff = effCC();
   if (!e || !eff || !e.best.length) { notice.toast('Aún no hay servidores listos.'); return; }
-  const best = nextBatch(e.best, failedSet(eff));       // un lote distinto en cada intento
+  // un lote distinto en cada intento (la app de Android recibe los 30 mejores y el túnel escoge solo)
+  const best = nextBatch(e.best, failedSet(eff), S.native ? { size: 30 } : undefined);
   const cl = CLIENTS[S.client];
-  const plan = handoffPlan({ os: platform.os, standalone: platform.standalone, action: 'vpn', cc: eff, subUrl: safeUrl(e.subUrl), best, client: S.client, floor: lat() });
+  const plan = handoffPlan({ os: platform.os, standalone: platform.standalone, action: S.native ? 'native' : 'vpn', cc: eff, subUrl: safeUrl(e.subUrl), best, client: S.client, floor: lat() });
   S.handoffs[eff] = Date.now(); store.set('orbita.lastHandoff', JSON.stringify(S.handoffs));
   S.pending = true; S.attempt = { cc: eff, fps: best.map((v) => v.fp).filter(Boolean) };
+  S.sent = best; S.natError = null;
   toggle.pending(true);
+  if (plan.primary.kind === 'native') {
+    S.flowMsg = { parts: [{ t: `Conectando con ${countryName(eff)}…` }], sub: 'Si Android pregunta, acepta el aviso de VPN' };
+    render();
+    const r = await runPrimary(plan.primary);
+    if (!r.opened && S.pending) { cancelPending(true, true); S.natError = 'No se pudo pedir la conexión a Android. Reinicia Órbita.'; schedule(); }
+    return;                                           // el resto llega por onNativeState
+  }
   S.flowMsg = { parts: [{ t: `Copiando los ${best.length} mejores…` }], sub: `Servidores de ${countryName(eff)} probados desde tu conexión` };
   render();
   const r = await runPrimary(plan.primary);      // copiar dentro del gesto y abrir la otra app
@@ -291,7 +304,8 @@ async function handoff() {
   if (S.pending) { S.flowMsg = { parts: [{ t: '¿Ya estás conectado?' }], sub: S.client === 'copy' ? 'Pega los enlaces en tu app, conecta y vuelve aquí: lo comprobaremos' : `Conecta en ${cl.name} y vuelve aquí: lo comprobaremos` }; render(); }
 }
 
-function cancelPending(silent) {
+function cancelPending(silent, fromNative) {
+  if (S.native && !fromNative) nativeDisconnect();
   S.pending = false; S.flowMsg = null; S.attempt = null;
   toggle.pending(false);
   if (!silent) notice.toast('Cancelado');
@@ -299,6 +313,7 @@ function cancelPending(silent) {
 }
 
 function disconnect() {
+  if (S.native) { S.flowMsg = { parts: [{ t: 'Desconectando…' }], sub: '' }; nativeDisconnect(); schedule(); return; }
   const href = { hiddify: 'hiddify://', karing: 'karing://', v2rayng: 'v2rayng://' }[S.client];
   S.pendingOff = true; schedule();
   if (href) openLink(href);
@@ -317,35 +332,45 @@ $('#subAct').addEventListener('click', () => {
 // Volver a la app (o «Comprobar ahora»): ¿por qué país sale la conexión de verdad?
 async function verify(manual) {
   if (S.verifying || S.busy) return;
+  if (S.native && S.pending && S.nat?.phase !== 'connected') return;   // aún conectando: el aviso «connected» volverá a llamar
+  const tun = tunnelUp();                 // la VPN nativa (conectando o conectada) cambia la salida: no es «casa»
   const quiet = !S.pending && !S.on && !S.pendingOff;
   if (!manual && quiet && S.homeKnown && Date.now() - (S.lastIdleCheck || 0) < TRAVEL_GAP_MS) return;   // en reposo, a lo sumo cada 10 min
   if (quiet) S.lastIdleCheck = Date.now();
   S.verifying = true;
   if (S.pending) { S.flowMsg = { parts: [{ t: '¿Por qué país sales?' }], sub: 'Comprobando tu IP de salida…' }; render(); }
-  const x = await getExit({ fetchFn: (...a) => fetch(...a) });
+  let x = await getExit({ fetchFn: (...a) => fetch(...a) });
+  // Recién levantado el túnel puede tardar un instante en llevar tráfico: se reintenta antes de dar un desajuste.
+  for (let i = 0; i < 2 && S.native && S.nat?.phase === 'connected' && (!x || x.cc !== S.nat.cc); i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    x = (await getExit({ fetchFn: (...a) => fetch(...a) })) || x;
+  }
   S.verifying = false;
   const eff = effCC();
   if (x) S.verifiedAt = Date.now();
 
-  const r = homeUpdate({ homeKnown: S.homeKnown, home: S.home, manual: S.homeManual, candidate: S.homeCandidate }, x,
+  // Con el túnel de Órbita activo la IP de salida es la del servidor, nunca la de casa.
+  const r = tun ? { candidate: S.homeCandidate, home: null } : homeUpdate({ homeKnown: S.homeKnown, home: S.home, manual: S.homeManual, candidate: S.homeCandidate }, x,
     { eff, idle: quiet && !S.pending && !S.on && !S.pendingOff, handoffs: S.handoffs, now: Date.now() });
   S.homeCandidate = r.candidate; store.set('orbita.homeCandidate', JSON.stringify(r.candidate));
   if (r.home) { const first = !S.homeKnown; setHome(r.home); if (first && store.get('orbita.homeHint') !== '1') { store.set('orbita.homeHint', '1'); notice.toast(`¿No estás en ${countryName(r.home)}? Toca «Tú» para cambiarlo`); } }
-  if (x && !S.pending && !S.on && !S.pendingOff && !S.exitSeen) { S.exitSeen = true; S.initialExit = x; reconcileInitial(); }
+  if (x && !S.native && !S.pending && !S.on && !S.pendingOff && !S.exitSeen) { S.exitSeen = true; S.initialExit = x; reconcileInitial(); }
 
   if (S.pending) {
     const att = S.attempt || { cc: eff, fps: [] };
     if (sheets.current === 'sheetFlow') sheets.close();          // el plan B ya no hace falta
     S.pending = false; S.flowMsg = null; toggle.pending(false);
+    const fps = S.native ? activeFps() : att.fps;     // la app de Android manda 30: solo se avala el que sirve de verdad
     if (x && x.cc === att.cc) {
-      if (att.fps.length) send({ type: 'verified', fps: att.fps, cc: att.cc, ok: true });
+      if (fps.length) send({ type: 'verified', fps, cc: att.cc, ok: true });
       S.tried[att.cc] = 0; S.failed[att.cc]?.clear();
       celebrate(att.cc);
     } else {
       S.tried[att.cc] = (S.tried[att.cc] || 0) + 1;
-      for (const fp of att.fps) failedSet(att.cc).add(fp);      // sea cual sea el motivo, el siguiente lote es otro
+      for (const fp of fps.length ? fps : att.fps) failedSet(att.cc).add(fp);      // sea cual sea el motivo, el siguiente lote es otro
       // salió por un tercer país: esos servidores no sirven para éste; si sigue en casa, aún no se conectó
-      if (x && x.cc !== S.home && att.fps.length) send({ type: 'verified', fps: att.fps, cc: x.cc, ok: false });
+      if (x && x.cc !== S.home && fps.length) send({ type: 'verified', fps, cc: x.cc, ok: false });
+      if (S.native) nativeDisconnect();                          // sin tráfico por el país pedido no se queda «Conectado»
       const next = nextRung({ triedBatches: S.tried[att.cc], censor: Boolean(S.eng?.censor), hasVpngate: Boolean(S.eng?.vpngate?.length), hasTor: Boolean(S.eng?.tor?.[att.cc]?.exits) });
       flowSheet.showMismatch({ exit: x, eff: att.cc, next, userCC: S.home, onNext: (r) => escalate(r, att.cc), onOtras: () => openOtras() });
       schedule();
@@ -359,8 +384,11 @@ async function verify(manual) {
     schedule(); return;
   }
   if (S.on) {
-    if (x && x.cc === S.home) { S.on = false; S.onCC = null; app.classList.remove('on'); toggle.disconnect(); notice.toast('La VPN se ha apagado'); }
+    if (!S.native && x && x.cc === S.home) { S.on = false; S.onCC = null; app.classList.remove('on'); toggle.disconnect(); notice.toast('La VPN se ha apagado'); }
     else if (x && x.cc !== S.onCC) { S.onCC = x.cc; }
+  } else if (S.native && tun && S.nat?.phase === 'connected') {
+    // la VPN de Órbita ya estaba en marcha (app reabierta, tile): se muestra lo que dice el servicio y la IP de salida real
+    S.on = true; S.onCC = x?.cc || S.nat.cc; app.classList.add('on'); toggle.showOn();
   } else if (x && eff && x.cc === eff && x.cc !== S.home && !x.warp) {
     // ya estaba conectada al abrir Órbita
     S.on = true; S.onCC = x.cc; app.classList.add('on'); toggle.showOn();
@@ -397,6 +425,60 @@ async function escalate(rung, cc) {
   else { sheets.open('sheetPaises'); }
 }
 
+// ---------- VPN nativa (app de Android) ----------
+// El estado de verdad lo da el servicio nativo; la interfaz solo lo refleja y lo confirma mirando la IP de salida.
+const tunnelUp = () => S.native && (S.nat?.phase === 'connecting' || S.nat?.phase === 'connected');
+const activeMs = () => { const ms = S.nat?.delays?.[S.nat?.activeTag]; return Number.isFinite(ms) ? ms : null; };
+const sameHost = (v, hp) => typeof hp === 'string' && `${v.host}:${v.port}`.toLowerCase() === hp.toLowerCase();
+function activeFps() {
+  const hp = S.nat?.tags?.[S.nat?.activeTag];
+  const v = hp && (S.sent || []).find((x) => sameHost(x, hp));
+  return v?.fp ? [v.fp] : [];
+}
+function liveRows() {
+  const pool = S.sent || S.eng?.best || [];
+  return Object.entries(S.nat?.delays || {}).sort((a, b) => a[1] - b[1]).slice(0, 12).map(([tag, ms]) => {
+    const hp = S.nat.tags?.[tag], v = hp && pool.find((x) => sameHost(x, hp));
+    return { label: hp || tag, proto: v?.proto || '', ms, active: tag === S.nat.activeTag };
+  });
+}
+function kickVerify() {
+  const go = () => {
+    if (S.nat?.phase !== 'connected' || (S.on && !S.pending)) return;
+    if (S.verifying || S.busy) { setTimeout(go, 400); return; }
+    verify(true);
+  };
+  go();
+}
+function onNativeMsg(m) {
+  if (m.t !== 'state') return;                       // 'explore' y 'exit': ganchos del Explorador (4b), sin uso todavía
+  const was = S.nat?.phase;
+  S.nat = m;
+  const tunnel = tunnelUp();
+  if (tunnel !== S.paused) { S.paused = tunnel; send({ type: 'pause', on: tunnel }); }   // con la VPN activa el sondeo mediría el túnel
+  if (m.phase === 'connecting') {
+    S.natError = null;
+    if (!S.pending && !S.on && !S.busy) {            // conexión iniciada fuera de la pantalla (tile): se muestra igual
+      S.attempt = { cc: m.cc || effCC(), fps: [] };
+      S.pending = true; toggle.pending(true);
+      S.flowMsg = { parts: [{ t: `Conectando con ${countryName(m.cc || effCC())}…` }], sub: 'Si Android pregunta, acepta el aviso de VPN' };
+    }
+  } else if (m.phase === 'connected') {
+    S.natError = null;
+    kickVerify();
+  } else {                                           // idle | error: sin túnel
+    const live = S.pending || S.on || was === 'connecting' || was === 'connected';
+    if (S.pending) cancelPending(true, true);
+    else if (S.on) { S.on = false; S.onCC = null; app.classList.remove('on', 'eclipse'); toggle.disconnect(); }
+    if (!S.pending) S.flowMsg = null;
+    S.natError = m.error;
+    if (m.error && live) notice.toast(m.error);
+    else if (live && was === 'connected') notice.toast('Desconectado');
+  }
+  schedule();
+}
+if (S.native) onNative(onNativeMsg);
+
 // ---------- ciclo de vida ----------
 document.addEventListener('visibilitychange', () => {
   send({ type: 'visibility', hidden: document.hidden });
@@ -405,7 +487,9 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('focus', () => { if (S.pending || S.pendingOff) verify(false); });
 
 // el país real: primera detección (sin esperar a nadie)
-verify(true).finally(() => { /* el globo ya puede centrarse en casa */ });
+// En la app de Android primero se lee el estado real de la VPN (puede seguir en marcha tras reabrir): así la IP de
+// salida de un túnel anterior no se toma por la de casa.
+(S.native ? nativeReady(1500) : Promise.resolve()).then(() => verify(true)).finally(() => { /* el globo ya puede centrarse en casa */ });
 const idle = window.requestIdleCallback || ((f) => setTimeout(f, 200));
 idle(() => {
   let poll;
@@ -418,6 +502,7 @@ if (S.homeKnown) send({ type: 'exit', cc: S.home, loc: CENTROIDS[S.home] });
 render();
 
 // ---------- PWA ----------
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+// En la app de Android los archivos ya van dentro del APK: sin service worker.
+if (!S.native && location.hostname !== 'appassets.androidplatform.net' && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
 }

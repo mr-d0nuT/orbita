@@ -1,6 +1,7 @@
 // Pinta un plan de handoffPlan(): pasos numerados, botón principal, texto para copiar (plan B) y enlace de instalación.
 import { h } from './dom.js';
 import { copyText, openLink, downloadOvpn } from '../deliver.js';
+import { nativeConnect } from '../native.js';
 
 // run(plan.primary) según su tipo. Devuelve { copied, opened }.
 export async function runPrimary(primary, { download } = {}) {
@@ -8,6 +9,7 @@ export async function runPrimary(primary, { download } = {}) {
   if (primary.kind === 'clipboard' || primary.kind === 'clipboard+open') copied = await copyText(primary.text || '');
   if (primary.kind === 'clipboard+open' && copied) { openLink(primary.href); opened = true; }
   else if (primary.kind === 'link' || primary.kind === 'store') { openLink(primary.href); opened = true; }
+  else if (primary.kind === 'native') opened = nativeConnect({ cc: primary.cc, name: primary.name, links: primary.links });
   else if (primary.kind === 'download') { opened = await downloadOvpn(primary.href); if (!opened) { openLink(primary.href); opened = true; } }
   return { copied, opened };
 }

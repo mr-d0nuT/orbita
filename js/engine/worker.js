@@ -4,6 +4,8 @@
 //
 // UI -> worker: init | select{cc:'AUTO'|ISO2} | probe | visibility{hidden} | verified{fps,cc,ok}
 //               | censor{on:true|false|null} | video{on} | exit{cc,loc:[lat,lon]|null}
+//               | pause{on} (app Android conectada: sin sondeos desde el dispositivo, medirían el túnel)
+//               | probeResult{results} (gancho del Explorador nativo; de momento se ignora)
 // worker -> UI: { type:'state', state: EngineState }
 import { fingerprint } from '../shared/links.js';
 import { normalizeCC } from '../shared/geo.js';
@@ -77,6 +79,7 @@ export function createEngine({
   let mixedLoaded = false;
   let allCountriesLoaded = false;
 
+  let paused = false;                  // VPN nativa activa: los sondeos medirían el túnel, no la conexión del usuario
   let phase = 'cache';
   let selected = 'AUTO';
   let selectedTouched = false;
@@ -312,6 +315,7 @@ export function createEngine({
   }
 
   async function probeCycle({ quick = false, since = null } = {}) {
+    if (paused) return;
     const queue = probeQueue(quick, since);
     if (!queue.length) return;
     phase = fresh ? 'probing' : 'cache';
@@ -503,6 +507,13 @@ export function createEngine({
         pref('censor', censorOverride);
         if (inited) emit();
         return Promise.resolve();
+      case 'pause': {
+        const was = paused;
+        paused = msg.on === true;
+        return was && !paused && inited ? enqueue(() => job(quickJob)) : Promise.resolve();
+      }
+      case 'probeResult':
+        return Promise.resolve();      // 4b: el Explorador nativo mandará aquí sus medidas
       case 'video':
         videoOnly = msg.on === true;
         if (inited) emit();
