@@ -8,6 +8,7 @@ on:
       - 'js/**'
       - 'css/**'
       - 'index.html'
+      - 'tests/fixtures/**'
       - '.github/workflows/android.yml'
     tags: ['android-v*']
   workflow_dispatch:
@@ -133,6 +134,27 @@ jobs:
         with:
           name: libbox-aar
           path: android/app/libs
+
+      # Los tests deben pasar antes de compilar el APK (los enlaces hostiles nunca rompen la config).
+      - name: Tests unitarios (JVM)
+        working-directory: android
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Resumen de tests
+        if: always()
+        run: |
+          for f in android/app/build/test-results/testDebugUnitTest/*.xml; do
+            [ -f "$f" ] && grep -m1 -o '<testsuite [^>]*' "$f" | sed 's/ timestamp=.*//'
+          done || true
+
+      - name: Subir configs volcadas por los tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: config-dump
+          path: android/app/build/config-dump/*.json
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Versión
         id: ver

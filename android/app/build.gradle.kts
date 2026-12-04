@@ -61,6 +61,18 @@ android {
         }
     }
 
+    testOptions {
+        unitTests.all { test ->
+            test.testLogging {
+                events("passed", "failed", "skipped")
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
+        }
+    }
+
+    // Los tests JVM leen las mismas fixtures sintéticas que los tests de la web (tests/fixtures/links.txt).
+    sourceSets.getByName("test").resources.srcDir(rootProject.file("../tests/fixtures"))
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -74,4 +86,8 @@ dependencies {
     // El AAR no se commitea: lo deja CI en app/libs/libbox.aar (job libbox).
     implementation(files("libs/libbox.aar"))
     implementation("androidx.core:core-ktx:1.13.1")
+
+    testImplementation("junit:junit:4.13.2")
+    // android.jar solo trae stubs de org.json: en la JVM de los tests hace falta la implementación real.
+    testImplementation("org.json:json:20240303")
 }
