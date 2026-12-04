@@ -8,7 +8,7 @@ import os from 'node:os';
 import { spawn, execFile } from 'node:child_process';
 import { parseList, fingerprint } from '../js/shared/links.js';
 import { normalizeCC } from '../js/shared/geo.js';
-import { parseVpnGateCsv, isCloudflareIp } from './vpngate.mjs';
+import { parseVpnGateCsv, isCloudflareIp, buildVpnGateDoc } from './vpngate.mjs';
 import { mergeHistory, buildOpinion, shouldPublish } from './publish.mjs';
 import { toOutbound, buildConfig, bisectValid } from './singbox.mjs';
 import { testThrough, speedThrough, videoThrough, pool } from './tester.mjs';
@@ -162,16 +162,12 @@ async function doVpnGate({ out, prev, dry, now }) {
     const usable = rows.filter((r) => /^[\w.-]+$/.test(r.id));
     const reach = dry ? usable.map(() => null)
       : await pool(usable, 300, (r) => (r.proto === 'tcp' ? tcpOpen(r.ip, r.port) : null));
-    const servers = [];
-    usable.forEach((r, i) => {
-      if (reach[i] === false) return;
-      const { ovpn, ...pub } = r;
-      servers.push({ ...pub, tcp: reach[i] });
-      fs.mkdirSync(path.join(out, 'ovpn'), { recursive: true });
-      fs.writeFileSync(path.join(out, 'ovpn', `${r.id}.ovpn`), ovpn);
-    });
-    if (servers.length === 0) throw new Error('lista vacía');
-    writeJson(path.join(out, 'vpngate.json'), { schema: 1, generatedAt: now, servers });
+    const { doc, ovpn } = buildVpnGateDoc(usable, reach, now);
+    if (doc.servers.length === 0) throw new Error('lista vacía');
+    fs.mkdirSync(path.join(out, 'ovpn'), { recursive: true });
+    for (const [id, text] of Object.entries(ovpn)) fs.writeFileSync(path.join(out, 'ovpn', `${id}.ovpn`), text);
+    writeJson(path.join(out, 'vpngate.json'), doc);
+    const servers = doc.servers;
     return servers.length;
   } catch (e) {
     log(`VPN Gate: ${e.message}; se conserva la última lista`);

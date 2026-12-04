@@ -59,3 +59,17 @@ export function isCloudflareIp(ip, cidrs) {
     return ((n & mask) >>> 0) === ((b & mask) >>> 0);
   });
 }
+
+// Documento publicado en la rama data: { schema, generatedAt (ms), servers[] } y, aparte, un .ovpn por id.
+// reach[i] === false descarta la fila; null = sin comprobar (modo --dry o UDP). Puro: lo usa run.mjs y el test de contrato.
+export function buildVpnGateDoc(rows, reach, now) {
+  const servers = [];
+  const ovpn = {};
+  rows.forEach((r, i) => {
+    if (!/^[\w.-]+$/.test(r.id) || reach?.[i] === false) return;
+    const { ovpn: text, ...pub } = r;
+    servers.push({ ...pub, tcp: reach?.[i] ?? null });
+    ovpn[r.id] = text;
+  });
+  return { doc: { schema: 1, generatedAt: now, servers }, ovpn };
+}

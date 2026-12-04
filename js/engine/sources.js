@@ -150,9 +150,19 @@ export function sanitizeOpinion(doc) {
   return { schema: 1, generatedAt: doc.generatedAt, servers };
 }
 
-export function sanitizeVpngate(list) {
+export const VPNGATE_MAX_AGE = 26 * 3600e3;
+
+// El robot publica { schema, generatedAt, servers }; también se acepta la lista suelta (formato antiguo, sin fecha).
+// Con fecha (`now`), una lista de más de 26 h se descarta entera: sus servidores ya no existen.
+export function sanitizeVpngate(doc, { now = null, maxAgeMs = VPNGATE_MAX_AGE } = {}) {
+  let list = doc;
+  if (!Array.isArray(doc)) {
+    if (!doc || typeof doc !== 'object' || !Array.isArray(doc.servers)) return [];
+    if (now != null && !(Number.isFinite(doc.generatedAt) && now - doc.generatedAt <= maxAgeMs)) return [];
+    list = doc.servers;
+  }
   const out = [];
-  for (const v of Array.isArray(list) ? list : []) {
+  for (const v of list) {
     if (!v || typeof v !== 'object' || !/^(?!\.+$)[A-Za-z0-9._-]{1,64}$/.test(String(v.id))) continue;
     const cc = normalizeCC(v.cc);
     if (!cc) continue;
@@ -173,7 +183,7 @@ async function loadOpinion(src, ctx) {
     const missing = op.statuses.length > 0 && op.statuses.every((s) => s === 404);
     return result(src, { missing, error: missing ? 'sin publicar' : 'opinión no disponible' });
   }
-  const vpngate = vg.text ? sanitizeVpngate(json(vg.text)) : [];
+  const vpngate = vg.text ? sanitizeVpngate(json(vg.text), { now: ctx.now() }) : [];
   const vgBase = vg.mirrorIndex >= 0 ? src.mirrors[vg.mirrorIndex] : null;
   const opBase = op.mirrorIndex >= 0 ? src.mirrors[op.mirrorIndex] : src.mirrors[0];
   return result(src, {

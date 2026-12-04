@@ -99,7 +99,7 @@ test('loadSources falls back to the local cache when the network fails', async (
 
 test('loadSources reads opinion files and onionoo defensively', async () => {
   const op = { schema: 1, generatedAt: 1000, servers: { '0123456789abcdef': { ok: true, cc: 'de', cdn: false, ms: 50, mbps: null, okRate: 2, video: { netflix: 'full', youtube: true }, t: 900 }, '__proto__': { ok: true }, bad: { ok: true }, '1111111111111111': 'x' } };
-  const vg = [{ id: 'a1', host: 'h', ip: '1.2.3.4', cc: 'JP', mbps: 80, sessions: 1, uptimeMs: 5, logType: 'x', proto: 'tcp', port: 443 }, { id: '../evil', cc: 'JP' }, 'junk'];
+  const vg = { schema: 1, generatedAt: Date.now() - 3600e3, servers: [{ id: 'a1', host: 'h', ip: '203.0.113.4', cc: 'JP', mbps: 80, sessions: 1, uptimeMs: 5, logType: 'x', proto: 'tcp', port: 443 }, { id: '../evil', cc: 'JP' }, 'junk'] };
   const tor = { relays: [{ country: 'de', exit_probability: 0.25 }, { country: 'de', exit_probability: 0.5 }, { country: 'zz', exit_probability: 1 }, {}] };
   const files = {
     'https://o1/opinion.json': JSON.stringify(op), 'https://o1/vpngate.json': JSON.stringify(vg), 'https://o1/status.json': '{"degraded":false}',
@@ -156,4 +156,16 @@ test('conditional requests: a 304 keeps the cached text and refreshes its save t
   sent.length = 0;
   await loadSources(c, { ...opts, conditional: false });
   assert.deepEqual(sent, [null]);
+});
+
+test('sanitizeVpngate: robot document shape, bare list, and 26 h age limit', async () => {
+  const { sanitizeVpngate } = await import('../js/engine/sources.js');
+  const row = { id: 'a1', host: 'a1.example.com', ip: '203.0.113.4', cc: 'JP', mbps: 80, sessions: 1, uptimeMs: 5, logType: 'x', proto: 'tcp', port: 443 };
+  const now = 1_800_000_000_000;
+  assert.equal(sanitizeVpngate({ schema: 1, generatedAt: now - 3600e3, servers: [row] }, { now }).length, 1);
+  assert.equal(sanitizeVpngate([row]).length, 1);                                         // formato antiguo
+  assert.deepEqual(sanitizeVpngate({ schema: 1, generatedAt: now - 27 * 3600e3, servers: [row] }, { now }), []);
+  assert.deepEqual(sanitizeVpngate({ schema: 1, servers: [row] }, { now }), []);           // sin fecha: no se fía
+  assert.deepEqual(sanitizeVpngate(null, { now }), []);
+  assert.deepEqual(sanitizeVpngate({ servers: 'x' }, { now }), []);
 });

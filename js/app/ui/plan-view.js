@@ -1,6 +1,6 @@
 // Pinta un plan de handoffPlan(): pasos numerados, botón principal, texto para copiar (plan B) y enlace de instalación.
 import { h } from './dom.js';
-import { copyText, openLink } from '../deliver.js';
+import { copyText, openLink, downloadOvpn } from '../deliver.js';
 
 // run(plan.primary) según su tipo. Devuelve { copied, opened }.
 export async function runPrimary(primary, { download } = {}) {
@@ -8,7 +8,7 @@ export async function runPrimary(primary, { download } = {}) {
   if (primary.kind === 'clipboard' || primary.kind === 'clipboard+open') copied = await copyText(primary.text || '');
   if (primary.kind === 'clipboard+open' && copied) { openLink(primary.href); opened = true; }
   else if (primary.kind === 'link' || primary.kind === 'store') { openLink(primary.href); opened = true; }
-  else if (primary.kind === 'download') { openLink(primary.href); opened = true; }
+  else if (primary.kind === 'download') { opened = await downloadOvpn(primary.href); if (!opened) { openLink(primary.href); opened = true; } }
   return { copied, opened };
 }
 
@@ -28,7 +28,7 @@ export function planView(plan, { onDone, note } = {}) {
       h('button', { class: 'btn ghost', type: 'button', onclick: async (e) => { e.currentTarget.textContent = (await copyText(plan.fallback.text)) ? 'Copiado ✓' : 'Selecciona y copia a mano'; } }, 'Copiar')));
     if (plan.fallback.openInSafari) kids.push(h('p', { class: 'plan-note' }, 'Estás en la app instalada: si no se abre, abre Órbita en Safari y repite.'));
   } else if (plan.fallback?.kind === 'download') {
-    kids.push(h('p', { class: 'plan-note' }, h('a', { href: plan.fallback.href, download: '', rel: 'noopener' }, 'Descargar el archivo')));
+    kids.push(h('p', { class: 'plan-note' }, h('button', { class: 'btn ghost', type: 'button', onclick: async () => { if (!(await downloadOvpn(plan.fallback.href))) openLink(plan.fallback.href); } }, 'Descargar el archivo')));
   }
   return h('div', { class: 'plan' }, kids);
 }

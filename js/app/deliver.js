@@ -44,3 +44,20 @@ export function downloadBlob(text, type, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
   return blob;
 }
+
+// raw.githubusercontent.com sirve el .ovpn como text/plain y el navegador ignora `download` entre orígenes:
+// se baja el texto (tiene CORS *) y se guarda como archivo propio. -> true si se guardó.
+export async function downloadOvpn(url, { fetchFn = (...a) => fetch(...a), save = downloadBlob } = {}) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:') return false;
+    const id = decodeURIComponent(u.pathname.split('/').pop() || '').replace(/\.ovpn$/i, '');
+    if (!/^(?!\.+$)[A-Za-z0-9._-]{1,64}$/.test(id)) return false;
+    const res = await fetchFn(u.href, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+    if (!res.ok) return false;
+    const text = await res.text();
+    if (typeof text !== 'string' || text.length > 256 * 1024 || !/^\s*remote\s/im.test(text)) return false;
+    save(text, 'application/x-openvpn-profile', `${id}.ovpn`);
+    return true;
+  } catch { return false; }
+}

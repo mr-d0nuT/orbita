@@ -41,7 +41,7 @@ async function makeWeb({ withOpinion = true } = {}) {
       }
     }
     web['https://o0/opinion.json'] = JSON.stringify({ schema: 1, generatedAt: T0 - H, servers });
-    web['https://o0/vpngate.json'] = JSON.stringify([{ id: 'x1', host: 'v', ip: '1.1.1.1', cc: 'DE', mbps: 50, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443 }, { id: 'x2', host: 'v', ip: '1.1.1.2', cc: 'JP', mbps: 10, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443 }]);
+    web['https://o0/vpngate.json'] = JSON.stringify({ schema: 1, generatedAt: T0 - H, servers: [{ id: 'x1', host: 'v', ip: '203.0.113.1', cc: 'DE', mbps: 50, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443, tcp: true }, { id: 'x2', host: 'v', ip: '203.0.113.2', cc: 'JP', mbps: 10, sessions: 1, uptimeMs: 1, logType: 'n', proto: 'tcp', port: 443, tcp: null }] });
     web['https://o0/status.json'] = '{}';
   }
   return web;
