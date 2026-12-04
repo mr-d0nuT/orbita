@@ -27,3 +27,7 @@ Para conectarte, Órbita te pasa los servidores a una app gratuita: **Hiddify** 
 ## Aviso
 
 Los servidores son de desconocidos: pueden ver qué webs visitas, no el contenido de las webs con candado (https). No los uses para el banco ni para nada sensible.
+
+## Licencia
+
+Órbita se distribuye bajo la licencia GPL-3.0 (ver [LICENSE](LICENSE)). La versión Android incluye sing-box (libbox) (GPL-3.0 con cláusulas adicionales; ver su repositorio).

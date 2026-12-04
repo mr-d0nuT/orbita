@@ -1,0 +1,77 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+// Versión: la inyecta CI (ORBITA_VERSION); en local, un valor por defecto.
+val orbitaVersion = System.getenv("ORBITA_VERSION")?.takeIf { it.isNotBlank() } ?: "0.1.0"
+val orbitaVersionCode = System.getenv("ORBITA_VERSION_CODE")?.toIntOrNull() ?: 1
+
+// Firma release: solo si CI aporta el keystore (PKCS#12). Nunca se imprime nada.
+val keystorePath = System.getenv("ORBITA_KEYSTORE_PATH")
+val signingReady = !keystorePath.isNullOrBlank() && file(keystorePath).exists() &&
+    !System.getenv("ORBITA_KEYSTORE_PASSWORD").isNullOrEmpty() &&
+    !System.getenv("ORBITA_KEY_ALIAS").isNullOrEmpty() &&
+    !System.getenv("ORBITA_KEY_PASSWORD").isNullOrEmpty()
+
+android {
+    namespace = "io.github.mrd0nut.orbita"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "io.github.mrd0nut.orbita"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = orbitaVersionCode
+        versionName = orbitaVersion
+    }
+
+    signingConfigs {
+        if (signingReady) {
+            create("orbita") {
+                storeFile = file(keystorePath!!)
+                storeType = "pkcs12"
+                storePassword = System.getenv("ORBITA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ORBITA_KEY_ALIAS")
+                keyPassword = System.getenv("ORBITA_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (signingReady) signingConfig = signingConfigs.getByName("orbita")
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Como SFA: .so extraídos, sin problemas de alineación de páginas.
+            useLegacyPackaging = true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+dependencies {
+    // El AAR no se commitea: lo deja CI en app/libs/libbox.aar (job libbox).
+    implementation(files("libs/libbox.aar"))
+    implementation("androidx.core:core-ktx:1.13.1")
+}
